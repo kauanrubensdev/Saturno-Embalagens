@@ -1,3 +1,4 @@
+import { cashLabel } from '@/lib/paymentLabel';
 import { createFileRoute, Link, redirect, useNavigate } from '@tanstack/react-router';
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Header } from '@/components/customer/Header';
@@ -2341,7 +2342,7 @@ export function CheckoutPage() {
       case 'boleto':
         return 'Boleto Bancário';
       case 'cash_on_delivery':
-        return 'Dinheiro na entrega';
+        return cashLabel(deliveryType);
       default:
         return 'Pagamento Online';
     }
@@ -3460,7 +3461,7 @@ export function CheckoutPage() {
               className="inline-block text-xs font-semibold px-3 py-1 rounded-full uppercase tracking-wider mb-2"
               style={{ backgroundColor: 'rgba(22, 163, 74, 0.12)', color: 'var(--success)' }}
             >
-              Pedido Confirmado
+              Pedido recebido
             </span>
 
             <h1
@@ -3471,8 +3472,9 @@ export function CheckoutPage() {
             </h1>
 
             <p className="text-sm sm:text-base text-muted-foreground max-w-md mx-auto mb-4">
-              Seu pedido foi recebido e registrado em nosso sistema. Nossa equipe já está processando
-              seus itens.
+              {completedOrder.delivery_type === 'pickup'
+                ? 'Aguarde o aviso por e-mail de que seu pedido está pronto antes de ir à loja.'
+                : 'Você pode acompanhar o andamento da entrega em Meus pedidos.'}
             </p>
 
             <div
@@ -3609,7 +3611,7 @@ export function CheckoutPage() {
                   {completedOrder.payment_method}
                   <br />
                   <span className="text-[11px] text-muted-foreground opacity-80">
-                    Pagamento realizado no momento do recebimento.
+                    {completedOrder.delivery_type === 'pickup' ? 'Pague na loja quando retirar o pedido.' : 'Pague ao receber o pedido.'}
                   </span>
                 </p>
               </div>
@@ -3750,11 +3752,11 @@ export function CheckoutPage() {
       },
       {
         id: 'cash_on_delivery',
-        title: 'Dinheiro na entrega',
-        description: 'Pague em dinheiro no recebimento ou retirada.',
+        title: cashLabel(deliveryType),
+        description: deliveryType === 'pickup' ? 'Pague em dinheiro na loja ao retirar o pedido.' : 'Pague em dinheiro ao receber o pedido.',
         icon: <Banknote className="w-4 h-4 text-primary" />,
         isAvailable: paymentConfig.cash_on_delivery_enabled,
-        badge: 'No Recebimento',
+        badge: deliveryType === 'pickup' ? 'Na loja' : 'Na entrega',
       },
     ];
 

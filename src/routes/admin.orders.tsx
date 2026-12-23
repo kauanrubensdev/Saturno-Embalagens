@@ -1,3 +1,4 @@
+import { paymentLabel } from '@/lib/paymentLabel';
 import { createFileRoute, redirect } from '@tanstack/react-router';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -220,7 +221,6 @@ const PAYMENT_METHOD_LABELS: Record<string, string> = {
   abacate_pix: 'PIX (AbacatePay)',
   credit_card: 'Cartão de Crédito',
   stripe_online: 'Pagamento Online (Stripe)',
-  cash_on_delivery: 'Pagamento na entrega',
   cash: 'Dinheiro (PDV)',
   pix_pos: 'PIX (Balcão)',
   debit_card: 'Cartão de Débito (PDV)',
@@ -1069,7 +1069,7 @@ function AdminOrdersPage() {
                             <div className="flex items-center gap-1.5 text-xs font-medium">
                               <PaymentIcon className="w-3.5 h-3.5 text-primary flex-shrink-0" />
                               <span className="truncate max-w-[140px]">
-                                {order.payment_method ? PAYMENT_METHOD_LABELS[order.payment_method] : 'Na entrega'}
+                                {paymentLabel(PAYMENT_METHOD_LABELS, order.payment_method, order.delivery_type)}
                               </span>
                             </div>
                             <span
@@ -1305,7 +1305,7 @@ function AdminOrdersPage() {
                       <div className="flex items-center gap-1.5">
                         <PaymentIcon className="w-3.5 h-3.5 text-primary flex-shrink-0" />
                         <span className="font-medium" style={{ color: 'var(--foreground)' }}>
-                          {order.payment_method ? PAYMENT_METHOD_LABELS[order.payment_method] : 'Na entrega'}
+                          {paymentLabel(PAYMENT_METHOD_LABELS, order.payment_method, order.delivery_type)}
                         </span>
                       </div>
                       <span
@@ -1765,9 +1765,7 @@ function AdminOrdersPage() {
                           return <Icon className="w-4 h-4 text-primary" />;
                         })()}
                         <span>
-                          {selectedOrder.payment_method
-                            ? PAYMENT_METHOD_LABELS[selectedOrder.payment_method]
-                            : 'Pagamento na entrega'}
+                          {paymentLabel(PAYMENT_METHOD_LABELS, selectedOrder.payment_method, selectedOrder.delivery_type)}
                         </span>
                       </div>
                     </div>

@@ -160,7 +160,7 @@ export function OrderReceiptPrint({ order, className = '', isPrintOnly = false }
       <div style={{ fontSize: '10px', marginBottom: '6px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
           <span><strong>Pagamento:</strong></span>
-          <span>{getPaymentMethodFriendlyName(order.payment_method)}</span>
+          <span>{getPaymentMethodFriendlyName(order.payment_method, order.delivery_type)}</span>
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
           <span><strong>Status Pagamento:</strong></span>

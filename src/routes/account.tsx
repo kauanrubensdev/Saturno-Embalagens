@@ -1,3 +1,4 @@
+import { paymentLabel } from '@/lib/paymentLabel';
 import { createFileRoute, redirect, Link, useNavigate } from '@tanstack/react-router';
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '@/hooks/useAuth';
@@ -155,7 +156,6 @@ const PAYMENT_METHOD_LABELS: Record<string, string> = {
   abacate_pix: 'PIX (AbacatePay)',
   credit_card: 'Cartão de Crédito',
   stripe_online: 'Cartão / Digital (Stripe)',
-  cash_on_delivery: 'Pagamento na entrega',
 };
 
 const DEFAULT_PAYMENT_STATUS_CFG = {
@@ -1921,9 +1921,7 @@ function AccountPage() {
                                 <span>•</span>
                                 <span className="flex items-center gap-1">
                                   <PaymentIcon className="w-3.5 h-3.5 text-primary" />
-                                  {ord.payment_method
-                                    ? PAYMENT_METHOD_LABELS[ord.payment_method] || ord.payment_method
-                                    : 'Pagamento na entrega'}
+                                  {paymentLabel(PAYMENT_METHOD_LABELS, ord.payment_method, ord.delivery_type)}
                                 </span>
                               </div>
                             </div>

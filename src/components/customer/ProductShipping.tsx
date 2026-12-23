@@ -75,13 +75,13 @@ export function ProductShipping() {
               }} />
           </label>
           <label className="grid min-w-0 gap-1 text-xs font-medium">Número
-            <input className={input} placeholder="Ex. 130" maxLength={8} value={number}
+            <input className={input} autoCapitalize="characters" placeholder="Ex. 130" maxLength={8} value={number}
               disabled={pending} required onChange={e => { reset(); setNumber(e.target.value.toUpperCase()); }} />
           </label>
           <button type="submit" disabled={pending}
             className="col-span-2 flex h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-primary-foreground hover:opacity-90 disabled:opacity-70 sm:col-span-1">
             {pending && <LoaderCircle aria-hidden className="size-4 animate-spin" />}
-            {pending ? 'Calculando…' : 'Calcular'}
+            {pending ? 'Calculando…' : 'Calcular frete'}
           </button>
         </form>
         <div aria-live="polite" aria-busy={pending}>
@@ -94,7 +94,7 @@ export function ProductShipping() {
               </p>
               <p className="mt-1 break-words text-xs">{estimate.location}</p>
               <p className="mt-1 text-xs text-muted-foreground">
-                {(estimate.distance_meters / 1000).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} km · Valor confirmado no checkout.
+                {(estimate.distance_meters / 1000).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} km · Valor final na etapa de entrega.
               </p>
             </div>
           )}

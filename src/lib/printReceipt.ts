@@ -1,3 +1,4 @@
+import { cashLabel } from '@/lib/paymentLabel';
 import { toast } from 'sonner';
 
 export interface PrintReceiptItem {
@@ -111,7 +112,7 @@ export function formatDateTimeBRL(isoString: string | undefined | null): string 
   }
 }
 
-export function getPaymentMethodFriendlyName(method: string | null | undefined): string {
+export function getPaymentMethodFriendlyName(method: string | null | undefined, delivery?: string | null): string {
   if (!method) return 'Não informado';
   switch (method) {
     case 'cash':
@@ -128,7 +129,7 @@ export function getPaymentMethodFriendlyName(method: string | null | undefined):
     case 'google_pay':
       return 'Cartão de Crédito';
     case 'cash_on_delivery':
-      return 'Dinheiro na entrega';
+      return cashLabel(delivery);
     case 'stripe_online':
       return 'Pagamento Online';
     case 'boleto':
@@ -440,7 +441,7 @@ export function generateReceipt80mmHtml(order: PrintReceiptData): string {
     <div style="font-size: 10px; margin-bottom: 4px;">
       <div class="row">
         <span><strong>Pagamento:</strong></span>
-        <span>${escapeHtml(getPaymentMethodFriendlyName(order.payment_method))}</span>
+        <span>${escapeHtml(getPaymentMethodFriendlyName(order.payment_method, order.delivery_type))}</span>
       </div>
       <div class="row">
         <span><strong>Status Pagamento:</strong></span>
@@ -729,7 +730,7 @@ export function generateOrderA4Html(order: PrintReceiptData): string {
       <div class="card">
         <div class="card-title">Informações de Pagamento</div>
         <div style="font-size: 11.5px; line-height: 1.6;">
-          <div><strong>Método:</strong> ${escapeHtml(getPaymentMethodFriendlyName(order.payment_method))}</div>
+          <div><strong>Método:</strong> ${escapeHtml(getPaymentMethodFriendlyName(order.payment_method, order.delivery_type))}</div>
           <div><strong>Status:</strong> ${escapeHtml(getPaymentStatusFriendlyName(order.payment_status))}</div>
           <div><strong>Origem:</strong> ${isPos ? 'PDV (Venda Presencial)' : 'E-commerce (Loja Online)'}</div>
         </div>

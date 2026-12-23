@@ -594,21 +594,23 @@ function ProductDetailPage() {
               {/* Size Selector */}
               {availableVariants.length > 0 && activeSelectedVariant && (
                 <div className="mb-5">
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--muted-foreground)' }}>
-                      Tamanho / Medida
-                    </label>
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-2">
+                    <span id="variant-heading" className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--muted-foreground)' }}>
+                      Escolha a variação
+                    </span>
                     <span className="text-xs font-semibold" style={{ color: 'var(--primary)' }}>
                       Selecionado: {activeSelectedVariant.label} ({new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(unitPrice)})
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                  <div role="group" aria-labelledby="variant-heading" className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-3">
                     {availableVariants.map((variant) => {
-                      const isSelected = activeSelectedVariant.id === variant.id || activeSelectedVariant.label === variant.label;
+                      const isSelected = activeSelectedVariant.id === variant.id;
                       const variantOutOfStock = (variant.stock_quantity ?? 0) <= 0;
                       return (
                         <button
                           key={variant.id}
+                          disabled={variantOutOfStock}
+                          aria-pressed={isSelected}
                           type="button"
                           onClick={() => {
                             setSelectedSize(variant);
@@ -626,7 +628,7 @@ function ProductDetailPage() {
                             color: isSelected ? 'var(--primary)' : 'var(--foreground)',
                           }}
                         >
-                          <span className="text-sm font-bold">{variant.label}</span>
+                          <span className="text-sm font-bold break-words max-w-full">{variant.label}</span>
                           <span 
                             className="text-[11px] sm:text-xs font-semibold px-2 py-0.5 rounded-full"
                             style={{
@@ -659,7 +661,7 @@ function ProductDetailPage() {
                       type="button"
                       onClick={() => handleQuantityChange(quantity - 1)}
                       disabled={quantity <= 1}
-                      className="w-10 h-10 rounded-xl flex items-center justify-center transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer active:scale-95 border"
+                      className="w-11 h-11 rounded-xl flex items-center justify-center transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer active:scale-95 border"
                       style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)', color: 'var(--foreground)' }}
                       aria-label="Diminuir quantidade"
                     >
@@ -669,6 +671,8 @@ function ProductDetailPage() {
                     </button>
                     <input
                       type="number"
+                      aria-label="Quantidade"
+                      inputMode="numeric"
                       value={quantity}
                       onChange={(e) => {
                         const val = parseInt(e.target.value, 10);
@@ -681,7 +685,7 @@ function ProductDetailPage() {
                       }}
                       min={1}
                       max={currentStock}
-                      className="w-16 h-10 rounded-xl border text-center text-sm font-semibold focus:outline-none transition-all"
+                      className="w-16 h-11 rounded-xl border text-center text-base font-semibold focus-visible:ring-2 focus-visible:ring-primary transition-all"
                       style={{ 
                         borderColor: 'var(--border)', 
                         backgroundColor: 'var(--card)', 
@@ -692,7 +696,7 @@ function ProductDetailPage() {
                       type="button"
                       onClick={() => handleQuantityChange(quantity + 1)}
                       disabled={quantity >= currentStock}
-                      className="w-10 h-10 rounded-xl flex items-center justify-center transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer active:scale-95 border"
+                      className="w-11 h-11 rounded-xl flex items-center justify-center transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer active:scale-95 border"
                       style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)', color: 'var(--foreground)' }}
                       aria-label="Aumentar quantidade"
                     >
