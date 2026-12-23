@@ -1776,7 +1776,7 @@ describe('Suite 2 — Local Transactional Simulator (complements PostgreSQL RPC 
 });
 
 // =============================================================================
-// SUITE 3: Static SQL Audit of 20261222140000_km_based_shipping.sql
+// SUITE 3: Static SQL Audit of Fase 1, Fase 2, Rollbacks & Verify Scripts
 // =============================================================================
 
 function extractCreateFunctionBlock(sql, fnName) {
@@ -1789,8 +1789,81 @@ function extractCreateFunctionBlock(sql, fnName) {
   return match ? match[0] : null;
 }
 
-describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2 & Rollbacks', () => {
-  it('enforces server-only RLS, grants, and ToS compliance on public.shipping_quotes (Fase 1)', async () => {
+function stripSqlComments(sql) {
+  return stripSqlCommentsAndLiterals(sql, { keepSingleQuotedLiterals: true });
+}
+
+function stripSqlCommentsAndLiterals(sql, { keepSingleQuotedLiterals = false } = {}) {
+  let out = '';
+  let i = 0;
+  const n = sql.length;
+
+  while (i < n) {
+    const ch = sql[i];
+    const next = i + 1 < n ? sql[i + 1] : '';
+
+    // Line comment: -- ... \n
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < n && sql[i] !== '\n') {
+        i += 1;
+      }
+      out += ' ';
+      continue;
+    }
+
+    // Block comment: /* ... */ (supports PostgreSQL nested block comments)
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        if (sql[i] === '/' && sql[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+        } else if (sql[i] === '*' && sql[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      out += ' ';
+      continue;
+    }
+
+    // Single-quoted string literal ('...' or E'...')
+    if (ch === '\'' || ((ch === 'E' || ch === 'e') && next === '\'')) {
+      const start = i;
+      const isEscapedLiteral = ch === 'E' || ch === 'e';
+      i += isEscapedLiteral ? 2 : 1;
+      while (i < n) {
+        if (isEscapedLiteral && sql[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === '\'') {
+          if (sql[i + 1] === '\'') {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += keepSingleQuotedLiterals ? sql.slice(start, i) : ' \'__STR__\' ';
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2, Rollbacks & Verify Scripts', () => {
+  it('enforces server-only RLS, grants, and ToS compliance on public.shipping_quotes and public.settings_migration_snapshots (Fase 1)', async () => {
     const sqlPath = path.join(
       REPO_ROOT,
       'supabase',
@@ -1816,6 +1889,53 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2 & Rollbacks', () => {
     assert.match(sql, /REVOKE\s+ALL\s+ON\s+TABLE\s+public\.shipping_quotes\s+FROM\s+authenticated/i);
     assert.match(sql, /GRANT\s+ALL\s+ON\s+TABLE\s+public\.shipping_quotes\s+TO\s+service_role/i);
     assert.doesNotMatch(sql, /CREATE\s+POLICY[\s\S]*?ON\s+public\.shipping_quotes\b/i);
+
+    // Server-only settings_migration_snapshots table + pre-update capture
+    const snapTableMatch = sql.match(
+      /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+public\.settings_migration_snapshots\s*\([\s\S]*?\);/i,
+    );
+    assert.ok(snapTableMatch, 'CREATE TABLE public.settings_migration_snapshots must exist');
+    const snapSql = snapTableMatch[0];
+    for (const col of [
+      'migration_version',
+      'setting_key',
+      'existed',
+      'previous_value',
+      'previous_jsonb_type',
+      'previous_updated_at',
+      'captured_at',
+    ]) {
+      assert.match(snapSql, new RegExp(`\\b${col}\\b`, 'i'), `settings_migration_snapshots must define ${col}`);
+    }
+    assert.match(snapSql, /PRIMARY\s+KEY\s*\(\s*migration_version\s*,\s*setting_key\s*\)/i);
+
+    assert.match(sql, /ALTER\s+TABLE\s+public\.settings_migration_snapshots\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY/i);
+    assert.match(sql, /REVOKE\s+ALL\s+ON\s+TABLE\s+public\.settings_migration_snapshots\s+FROM\s+PUBLIC/i);
+    assert.match(sql, /REVOKE\s+ALL\s+ON\s+TABLE\s+public\.settings_migration_snapshots\s+FROM\s+anon/i);
+    assert.match(sql, /REVOKE\s+ALL\s+ON\s+TABLE\s+public\.settings_migration_snapshots\s+FROM\s+authenticated/i);
+    assert.match(sql, /GRANT\s+ALL\s+ON\s+TABLE\s+public\.settings_migration_snapshots\s+TO\s+service_role/i);
+    assert.doesNotMatch(sql, /CREATE\s+POLICY[\s\S]*?ON\s+public\.settings_migration_snapshots\b/i);
+
+    // Snapshot capture happens BEFORE updating public.settings using ON CONFLICT (migration_version, setting_key) DO NOTHING
+    const snapInsertPattern =
+      /INSERT\s+INTO\s+public\.settings_migration_snapshots[\s\S]*?ON\s+CONFLICT\s*\(\s*migration_version\s*,\s*setting_key\s*\)\s*DO\s+NOTHING\s*;/i;
+    const snapInsertMatch = sql.match(snapInsertPattern);
+    assert.ok(
+      snapInsertMatch,
+      'settings_migration_snapshots must insert with ON CONFLICT (migration_version, setting_key) DO NOTHING',
+    );
+    const snapInsertSql = snapInsertMatch[0];
+    assert.match(snapInsertSql, /'20261222140000_km_based_shipping'/);
+    assert.match(snapInsertSql, /'pickup_address'/);
+    assert.match(snapInsertSql, /'delivery_settings'/);
+    assert.match(snapInsertSql, /jsonb_typeof\(/i);
+
+    const settingsUpsertIdx = sql.search(/INSERT\s+INTO\s+public\.settings\s*\(/i);
+    assert.ok(settingsUpsertIdx > 0, 'settings upsert must exist');
+    assert.ok(
+      snapInsertMatch.index < settingsUpsertIdx,
+      'Snapshot capture must execute strictly BEFORE updating public.settings',
+    );
   });
 
   it('enforces SECURITY DEFINER, search_path, service_role grants, FOR UPDATE, and ORDER BY in RPCs', async () => {
@@ -1845,7 +1965,7 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2 & Rollbacks', () => {
       );
     }
 
-    // service_role-only execution on cleanup, create_ecommerce_order_atomic, and decrement_checkout_stock
+    // service_role-only execution on cleanup and create_ecommerce_order_atomic
     assert.match(
       sql,
       /REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.cleanup_expired_shipping_quotes\(INTEGER\)\s+FROM\s+PUBLIC\s*,\s*anon\s*,\s*authenticated/i,
@@ -1862,7 +1982,7 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2 & Rollbacks', () => {
       sql,
       /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.create_ecommerce_order_atomic\([\s\S]*?\)\s+TO\s+service_role/i,
     );
-    // Fase 1 preserves authenticated execution of decrement_checkout_stock for open legacy checkout tabs
+    // Fase 1 preserves existing decrement_checkout_stock grant until Fase 2 cutover
     assert.match(
       sql,
       /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+TO\s+authenticated/i,
@@ -1885,7 +2005,7 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2 & Rollbacks', () => {
     assert.match(triggerFn, /public\.is_admin\(\)/i);
   });
 
-  it('preserves shipping_zones, adds cart_items.variant_id safely, keeps Fase 1 compatible with old checkout, and separates Fase 2 RLS cutover + non-destructive rollbacks', async () => {
+  it('checks orders_payment_method_check conditionally, avoids legacy checkout premise, preserves shipping_zones, and isolates Fase 2 cutover + snapshot-faithful rollbacks', async () => {
     const fase1Path = path.join(
       REPO_ROOT,
       'supabase',
@@ -1918,8 +2038,10 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2 & Rollbacks', () => {
       fs.readFile(rb2Path, 'utf8'),
     ]);
 
+    const activeFase1 = stripSqlComments(sql);
+
     // shipping_zones preserved intact in all migrations
-    assert.doesNotMatch(sql, /\b(DROP\s+TABLE|TRUNCATE|DELETE\s+FROM)\b[\s\S]*?shipping_zones/i);
+    assert.doesNotMatch(activeFase1, /\b(DROP\s+TABLE|TRUNCATE|DELETE\s+FROM)\b[\s\S]*?shipping_zones/i);
 
     // Official origin coordinates present and legacy wrong coords guarded
     assert.match(sql, /-19\.780838/);
@@ -1933,9 +2055,43 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2 & Rollbacks', () => {
     assert.match(sql, /CREATE\s+UNIQUE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+cart_items_cart_product_variant_uidx\s+ON\s+public\.cart_items\s*\(\s*cart_id\s*,\s*product_id\s*,\s*variant_id\s*\)\s+WHERE\s+variant_id\s+IS\s+NOT\s+NULL/i);
     assert.match(sql, /CREATE\s+TRIGGER\s+cart_items_validate_variant_trg/i);
 
-    // Fase 1 MUST NOT drop client insert policies (compatibility with open legacy tabs)
-    assert.doesNotMatch(sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes criam pedidos"/i);
-    assert.doesNotMatch(sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes e admins inserem itens de pedidos"/i);
+    // Conditional orders_payment_method_check via pg_get_constraintdef (no unconditional DROP+ADD)
+    const paymentChkBlockMatch = activeFase1.match(
+      /DO\s+\$\$[\s\S]*?orders_payment_method_check[\s\S]*?END\s+\$\$\s*;/i,
+    );
+    assert.ok(paymentChkBlockMatch, 'orders_payment_method_check must be checked inside a DO $$ block');
+    const paymentChkBlock = paymentChkBlockMatch[0];
+    assert.match(paymentChkBlock, /pg_get_constraintdef\(/i);
+    for (const method of [
+      'pix',
+      'abacate_pix',
+      'credit_card',
+      'cash_on_delivery',
+      'stripe_online',
+      'cash',
+      'pix_pos',
+      'debit_card',
+    ]) {
+      assert.match(paymentChkBlock, new RegExp(`'${method}'`, 'i'));
+    }
+    assert.match(paymentChkBlock, /\bIF\b[\s\S]*?\bRAISE\s+NOTICE\b[\s\S]*?\bELSE\b[\s\S]*?ALTER\s+TABLE\s+public\.orders\s+DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+orders_payment_method_check/i);
+    // Ensure no unconditional DROP CONSTRAINT outside the conditional DO block
+    const withoutPaymentBlock = activeFase1.replace(paymentChkBlock, '');
+    assert.doesNotMatch(
+      withoutPaymentBlock,
+      /DROP\s+CONSTRAINT\s+IF\s+EXISTS\s+orders_payment_method_check/i,
+    );
+
+    // No premise of fully functional legacy client-direct checkout in production
+    assert.doesNotMatch(sql, /compatíveis\s+com\s+AMBOS\s+os\s+checkouts/i);
+    assert.doesNotMatch(sql, /Compatibilidade\s+transitória\s+para\s+checkout\s+antigo\s+em\s+abas\s+abertas/i);
+    assert.match(sql, /order_items[\s\S]*?stock_movements[\s\S]*?is_admin\(\)/i);
+    assert.match(sql, /NÃO\s+assume\s+checkout\s+legado\s+funcional\s+completo/i);
+
+    // Fase 1 stays additive on orders/order_items/stock_movements policies until Fase 2
+    assert.doesNotMatch(activeFase1, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes criam pedidos"/i);
+    assert.doesNotMatch(activeFase1, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes e admins inserem itens de pedidos"/i);
+    assert.doesNotMatch(activeFase1, /CREATE\s+POLICY[\s\S]*?ON\s+public\.(order_items|stock_movements)/i);
 
     // Fase 2 performs restrictive RLS cutover & revokes legacy decrement_checkout_stock
     assert.match(fase2Sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes criam pedidos"\s+ON\s+public\.orders/i);
@@ -1943,24 +2099,40 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2 & Rollbacks', () => {
     assert.match(fase2Sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes e admins inserem itens de pedidos"\s+ON\s+public\.order_items/i);
     assert.match(fase2Sql, /CREATE\s+POLICY\s+"Admin insere itens"\s+ON\s+public\.order_items\s+FOR\s+INSERT\s+WITH\s+CHECK\s*\(\s*public\.is_admin\(\)\s*\)/i);
     assert.match(fase2Sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes e admins registram stock_movements"\s+ON\s+public\.stock_movements/i);
+    assert.match(fase2Sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes reduzem estoque na compra"\s+ON\s+public\.products/i);
     assert.match(fase2Sql, /REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+FROM\s+PUBLIC\s*,\s*anon\s*,\s*authenticated/i);
     assert.match(fase2Sql, /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+TO\s+service_role/i);
 
-    // Non-destructive rollbacks (never drop tables/columns/rows created after release)
-    const stripComments = (text) =>
-      text
-        .replace(/--.*$/gm, '')
-        .replace(/\/\*[\s\S]*?\*\//g, '');
-    const activeRb1 = stripComments(rb1Sql);
-    const activeRb2 = stripComments(rb2Sql);
+    // Non-destructive rollbacks (zero DROP TABLE / DROP COLUMN / DELETE / TRUNCATE outside comments & string literals)
+    const activeRb1 = stripSqlComments(rb1Sql);
+    const activeRb2 = stripSqlComments(rb2Sql);
+    const activeRb1NoStrings = stripSqlCommentsAndLiterals(rb1Sql);
+    const activeRb2NoStrings = stripSqlCommentsAndLiterals(rb2Sql);
 
-    assert.doesNotMatch(activeRb1, /\b(DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE|DELETE\s+FROM)\b/i);
-    assert.doesNotMatch(activeRb2, /\b(DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE|DELETE\s+FROM)\b/i);
-    assert.match(activeRb2, /CREATE\s+POLICY\s+"Clientes criam pedidos"/i);
+    assert.doesNotMatch(activeRb1NoStrings, /\b(DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE|DELETE)\b/i);
+    assert.doesNotMatch(activeRb2NoStrings, /\b(DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE|DELETE)\b/i);
+
+    // Fase 1 rollback restores exact pickup_address & delivery_settings from settings_migration_snapshots without type coercion
+    assert.match(activeRb1, /FROM\s+public\.settings_migration_snapshots/i);
+    assert.match(activeRb1, /migration_version\s*=\s*'20261222140000_km_based_shipping'/i);
+    assert.match(activeRb1, /setting_key\s+IN\s*\(\s*'pickup_address'\s*,\s*'delivery_settings'\s*\)/i);
+    assert.match(activeRb1, /INSERT\s+INTO\s+public\.settings\s*\(\s*key\s*,\s*value\s*,\s*updated_at\s*\)[\s\S]*?ON\s+CONFLICT\s*\(\s*key\s*\)\s*DO\s+UPDATE/i);
+    // Mandatory snapshots abort the whole transaction (no silent partial rollback)
+    assert.match(activeRb1, /^\s*BEGIN\s*;/im);
+    assert.match(activeRb1, /^\s*COMMIT\s*;/im);
+    assert.ok(activeRb1.search(/^\s*BEGIN\s*;/im) < activeRb1.search(/^\s*COMMIT\s*;/im));
+    assert.match(activeRb1, /RAISE\s+EXCEPTION\s+'ROLLBACK_ABORTED:\s+tabela\s+public\.settings_migration_snapshots/i);
+    assert.match(activeRb1, /RAISE\s+EXCEPTION\s+'ROLLBACK_ABORTED:\s+snapshot\s+obrigatório\s+ausente[^']*pickup_address/i);
+    assert.match(activeRb1, /RAISE\s+EXCEPTION\s+'ROLLBACK_ABORTED:\s+snapshot\s+obrigatório\s+ausente[^']*delivery_settings/i);
+    assert.doesNotMatch(activeRb1, /RAISE\s+WARNING\s+'Snapshot\s+ausente/i);
+    // set_settings_updated_at documented and never disabled
+    assert.match(rb1Sql, /set_settings_updated_at\s+BEFORE\s+UPDATE/);
+    assert.doesNotMatch(activeRb1, /DISABLE\s+TRIGGER/i);
+    assert.doesNotMatch(activeRb1, /value\s*-\s*'pricing_mode'/i);
+    assert.match(activeRb1, /CREATE\s+POLICY\s+"Clientes criam pedidos"[\s\S]*?public\.is_owner\(\s*user_id\s*\)/i);
+
+    assert.match(activeRb2, /CREATE\s+POLICY\s+"Clientes criam pedidos"[\s\S]*?public\.is_owner\(\s*user_id\s*\)/i);
     assert.match(activeRb2, /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+TO\s+authenticated/i);
-
-    // stripe_online restored in orders_payment_method_check
-    assert.match(sql, /orders_payment_method_check[\s\S]*?'stripe_online'/i);
 
     // No double decrement / double restock on variants in RPCs
     const atomicFn = extractCreateFunctionBlock(sql, 'create_ecommerce_order_atomic');
@@ -1970,5 +2142,104 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2 & Rollbacks', () => {
     assert.match(atomicFn, /IF\s+v_consolidated\.variant_id\s+IS\s+NOT\s+NULL[\s\S]*?UPDATE\s+public\.product_variants[\s\S]*?ELSE[\s\S]*?UPDATE\s+public\.products/i);
     assert.match(cancelFn, /IF\s+v_item\.variant_id\s+IS\s+NOT\s+NULL[\s\S]*?UPDATE\s+public\.product_variants[\s\S]*?ELSE[\s\S]*?UPDATE\s+public\.products/i);
     assert.match(posFn, /IF\s+v_consolidated\.variant_id\s+IS\s+NOT\s+NULL[\s\S]*?UPDATE\s+public\.product_variants[\s\S]*?ELSE[\s\S]*?UPDATE\s+public\.products/i);
+  });
+
+  it('enforces strictly read-only SQL (BEGIN TRANSACTION READ ONLY ... COMMIT, zero write commands) across all 3 scripts/verify-*.sql', async () => {
+    const scriptsDir = path.join(REPO_ROOT, 'scripts');
+    const dirEntries = await fs.readdir(scriptsDir);
+    const verifyFiles = dirEntries.filter((f) => /^verify-.*\.sql$/i.test(f)).sort();
+
+    assert.deepEqual(verifyFiles, [
+      'verify-post-fase1.sql',
+      'verify-post-fase2.sql',
+      'verify-pre-publish.sql',
+    ]);
+
+    const contentsByFile = new Map();
+    for (const fileName of verifyFiles) {
+      const fullPath = path.join(scriptsDir, fileName);
+      const rawSql = await fs.readFile(fullPath, 'utf8');
+      contentsByFile.set(fileName, rawSql);
+
+      const stripped = stripSqlCommentsAndLiterals(rawSql);
+      const beginMatch = stripped.match(/\bBEGIN\s+TRANSACTION\s+READ\s+ONLY\s*;/i);
+      const commitMatch = stripped.match(/\bCOMMIT\s*;/i);
+      assert.ok(beginMatch, `${fileName} must contain BEGIN TRANSACTION READ ONLY;`);
+      assert.ok(commitMatch, `${fileName} must contain COMMIT;`);
+      assert.ok(
+        beginMatch.index < commitMatch.index,
+        `${fileName} must open BEGIN TRANSACTION READ ONLY before COMMIT`,
+      );
+      assert.match(stripped, /\bSELECT\b/i, `${fileName} must execute SELECT queries`);
+
+      // Forbidden write/DDL/DCL/NOTIFY tokens outside comments and string literals
+      assert.doesNotMatch(
+        stripped,
+        /\b(INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|NOTIFY)\b/i,
+        `${fileName} must be strictly read-only without write statements outside comments/string literals`,
+      );
+    }
+
+    const preSql = contentsByFile.get('verify-pre-publish.sql');
+    for (const token of [
+      'version()',
+      'supabase_migrations.schema_migrations',
+      'public.settings',
+      'pickup_address',
+      'delivery_settings',
+      'jsonb_typeof',
+      'relrowsecurity',
+      'pg_policies',
+      'orders_payment_method_check',
+      'cart_items',
+      'decrement_checkout_stock',
+      'admin_update_order_status',
+      'admin_create_pos_order',
+      'prevent_direct_stock_change',
+      'product_variants',
+      'shipping_zones',
+    ]) {
+      assert.ok(preSql.includes(token), `verify-pre-publish.sql must inspect ${token}`);
+    }
+    // settings export restricted exclusively to pickup_address and delivery_settings
+    assert.match(preSql, /FROM public\.settings WHERE key IN \(''pickup_address'', ''delivery_settings''\)/);
+    assert.doesNotMatch(preSql, /payment_methods|orders_stock/);
+    assert.doesNotMatch(preSql, /FROM public\.settings ORDER BY key/);
+    assert.doesNotMatch(preSql, /FULL\s+OUTER\s+JOIN\s+settings_rows/i);
+
+    const post1Sql = contentsByFile.get('verify-post-fase1.sql');
+    for (const token of [
+      'shipping_quotes',
+      'settings_migration_snapshots',
+      '20261222140000_km_based_shipping',
+      'previous_jsonb_type',
+      'cart_items_cart_product_null_variant_uidx',
+      'cart_items_cart_product_variant_uidx',
+      'cart_items_validate_variant_trg',
+      'orders_payment_method_check',
+      'create_ecommerce_order_atomic',
+      'cleanup_expired_shipping_quotes',
+      'admin_update_order_status',
+      'admin_create_pos_order',
+      'prevent_direct_stock_change',
+      'shipping_zones',
+    ]) {
+      assert.ok(post1Sql.includes(token), `verify-post-fase1.sql must inspect ${token}`);
+    }
+
+    const post2Sql = contentsByFile.get('verify-post-fase2.sql');
+    for (const token of [
+      'Admin insere pedidos',
+      'Clientes criam pedidos',
+      'Admin insere itens',
+      'stock_movements',
+      'Clientes reduzem estoque na compra',
+      'decrement_checkout_stock',
+      'service_role',
+      'shipping_quotes',
+      'settings_migration_snapshots',
+    ]) {
+      assert.ok(post2Sql.includes(token), `verify-post-fase2.sql must inspect ${token}`);
+    }
   });
 });

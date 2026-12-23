@@ -2,27 +2,38 @@
 -- ROLLBACK DA FASE 2: Reverte 20261223120000_km_based_shipping_rls_cutover.sql
 --
 -- OBJETIVO:
---   Reabilitar o fluxo legado de checkout sem perder nenhum dado de pedido,
---   cotação, movimentação de estoque ou carrinho criado após a publicação.
---   Restaura as permissões mínimas observadas antes do cutover.
+--   Reverter o cutover de RLS em `public.orders` e a restrição de
+--   `decrement_checkout_stock` para o estado exato auditado em produção antes
+--   da Fase 2, preservando 100% dos dados pós-publicação (`orders`, `order_items`,
+--   `stock_movements`, `shipping_quotes`, `cart_items`, `product_variants` e
+--   `settings_migration_snapshots` — zero DROP TABLE, DROP COLUMN, DELETE ou
+--   TRUNCATE).
+--
+-- ESTADO REAL AUDITADO EM PRODUÇÃO (NÃO PRESUME CHECKOUT LEGADO COMPLETO):
+--   - `orders` (INSERT): `public.is_owner(user_id)` via `"Clientes criam pedidos"`.
+--   - `order_items` (INSERT): exclusivamente `public.is_admin()` (`"Admin insere itens"`).
+--   - `stock_movements`: exclusivamente administrador (`"Admin gerencia stock_movements"`).
+--   Como `order_items` e `stock_movements` permanecem exclusivos de administrador,
+--   este rollback NÃO presume nem reabilita checkout cliente-direto completo sem
+--   admin em `order_items`; ele apenas restaura o baseline pré-cutover de
+--   políticas e grants (para correção de Edge Functions ou rollback subsequente
+--   da Fase 1).
 --
 -- IMPORTANTE PARA OPERAÇÃO:
---   Confirme no snapshot de pg_policies capturado antes da Fase 2 se a policy
---   "Clientes criam pedidos" utilizava `public.is_owner(user_id)` ou a variante
---   `public.is_owner(user_id) AND (origin = 'ecommerce' OR origin IS NULL)` e ajuste
---   abaixo para reproduzir exatamente o estado anterior sem ampliar permissões.
+--   Confirme no resultado de `scripts/verify-pre-publish.sql` (pg_policies)
+--   capturado antes da Fase 2 se a policy `"Clientes criam pedidos"` utilizava
+--   exatamente `public.is_owner(user_id)`.
 -- ==============================================================================
 
--- 1. orders: restaurar policy de INSERT observada no snapshot anterior
+-- 1. orders: restaurar policy de INSERT observada em produção (is_owner(user_id))
 DROP POLICY IF EXISTS "Admin insere pedidos" ON public.orders;
 DROP POLICY IF EXISTS "Clientes criam pedidos" ON public.orders;
 CREATE POLICY "Clientes criam pedidos"
   ON public.orders FOR INSERT
   WITH CHECK (public.is_owner(user_id));
 
--- 2. order_items e stock_movements: manter estado observado (apenas admin)
---    Não adicionar permissões inexistentes; caso o snapshot pré-cutover
---    possuísse policy adicional em produção, aplique-a somente após validar o snapshot.
+-- 2. order_items e stock_movements: manter estado real auditado (exclusivos de admin)
+--    NÃO adicionar permissões para clientes em order_items ou stock_movements.
 DROP POLICY IF EXISTS "Clientes e admins inserem itens de pedidos" ON public.order_items;
 DROP POLICY IF EXISTS "Admin insere itens" ON public.order_items;
 CREATE POLICY "Admin insere itens"
@@ -45,7 +56,8 @@ BEGIN
   END IF;
 END $$;
 
--- 3. decrement_checkout_stock: restaurar execução para authenticated (checkout legado)
+-- 3. decrement_checkout_stock: restaurar GRANT pré-cutover para authenticated
+--    (sem presumir checkout legado completo enquanto order_items exigir is_admin())
 REVOKE ALL ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) TO authenticated;
 

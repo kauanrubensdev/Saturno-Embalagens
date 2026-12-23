@@ -1,19 +1,37 @@
 -- ==============================================================================
--- MIGRATION (FASE 1 — ADITIVA E TRANSITÓRIA):
+-- MIGRATION (FASE 1 — ADITIVA E PREPARATÓRIA EM POSTGRESQL 17):
 --            Frete por Km (TomTom + Geoapify), Cotações Efêmeras, Checkout Atômico,
---            Idempotência, Variações em cart_items e Correção de Estoque de Variações
+--            Idempotência, Variações em cart_items, Snapshots de settings e
+--            Correção de Estoque de Variações
 -- Data: 2026-12-22
 --
--- COMPATIBILIDADE DE PUBLICAÇÃO:
---   Esta migration aplica SOMENTE alterações aditivas, novas tabelas/RPCs e
---   correções compatíveis com AMBOS os checkouts (antigo em abas abertas e novo).
---   As restrições de RLS e revogação de RPCs legadas ficam isoladas na FASE 2
---   (20261223120000_km_based_shipping_rls_cutover.sql), aplicada somente após
---   Edge Functions e Frontend novos estarem validados em produção.
+-- AMBIENTE E MÉTODO DE APLICAÇÃO (PRODUÇÃO):
+--   - Alvo: Supabase PostgreSQL 17 com histórico remoto de migrations VAZIO
+--     (supabase_migrations.schema_migrations sem registros prévios).
+--   - Aplicar esta migration MANUALMENTE e INDIVIDUALMENTE via SQL Editor ou
+--     psql ANTES do deploy imediato das Edge Functions e do novo Frontend.
+--   - NUNCA executar `supabase db push` ou `supabase migration repair`.
+--
+-- ESTADO REAL AUDITADO EM PRODUÇÃO E ESCOPO DA FASE 1:
+--   - Em produção, `public.order_items` (INSERT) e `public.stock_movements` já
+--     exigem `is_admin()` (somente administrador), enquanto `public.orders`
+--     (INSERT) usa `is_owner(user_id)`. Portanto, o checkout legado direto do
+--     cliente NÃO funciona integralmente em produção durante a transição.
+--   - Esta Fase 1 NÃO assume checkout legado funcional completo; ela apenas
+--     prepara ADITIVAMENTE as novas tabelas (`shipping_quotes`,
+--     `settings_migration_snapshots`), colunas, snapshots de `settings` e RPCs
+--     atômicas antes do deploy imediato das Edge Functions + novo Frontend.
+--   - O cutover restritivo de RLS em `orders` e a revogação final de
+--     `decrement_checkout_stock` ficam isolados na FASE 2
+--     (20261223120000_km_based_shipping_rls_cutover.sql), aplicada manualmente
+--     após validar Fase 1 (`scripts/verify-post-fase1.sql`), Edge Functions e Frontend.
 -- ==============================================================================
 
 -- ------------------------------------------------------------------------------
 -- 1. Tabela server-only public.shipping_quotes
+--    Preparação aditiva (PostgreSQL 17, aplicação manual individual sem db push)
+--    para o novo checkout server-side antes do deploy imediato de Edge Functions
+--    e Frontend (em produção order_items e stock_movements já exigem is_admin()).
 --    Armazena cotações efêmeras (TTL 15 min) sem coordenadas de destino e sem
 --    payloads brutos de provedores (conformidade TomTom ToS).
 -- ------------------------------------------------------------------------------
@@ -122,22 +140,54 @@ CREATE UNIQUE INDEX IF NOT EXISTS orders_shipping_quote_id_uidx
   ON public.orders (shipping_quote_id)
   WHERE shipping_quote_id IS NOT NULL;
 
--- Restaurar 'stripe_online' em orders_payment_method_check preservando métodos existentes
-ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_payment_method_check;
-ALTER TABLE public.orders ADD CONSTRAINT orders_payment_method_check
-  CHECK (
-    payment_method IS NULL OR
-    payment_method IN (
-      'pix',
-      'abacate_pix',
-      'credit_card',
-      'cash_on_delivery',
-      'stripe_online',
-      'cash',
-      'pix_pos',
-      'debit_card'
-    )
-  );
+-- Verificar orders_payment_method_check via pg_get_constraintdef(oid) sem DROP+ADD incondicional
+DO $$
+DECLARE
+  v_constraint_def TEXT;
+BEGIN
+  SELECT pg_get_constraintdef(c.oid)
+  INTO v_constraint_def
+  FROM pg_constraint c
+  WHERE c.conname = 'orders_payment_method_check'
+    AND c.conrelid = 'public.orders'::regclass
+    AND c.contype = 'c'
+  LIMIT 1;
+
+  IF v_constraint_def IS NOT NULL
+     AND position('''pix''' IN v_constraint_def) > 0
+     AND position('''abacate_pix''' IN v_constraint_def) > 0
+     AND position('''credit_card''' IN v_constraint_def) > 0
+     AND position('''cash_on_delivery''' IN v_constraint_def) > 0
+     AND position('''stripe_online''' IN v_constraint_def) > 0
+     AND position('''cash''' IN v_constraint_def) > 0
+     AND position('''pix_pos''' IN v_constraint_def) > 0
+     AND position('''debit_card''' IN v_constraint_def) > 0
+  THEN
+    RAISE NOTICE 'Constraint orders_payment_method_check já existe em public.orders e é compatível; mantendo sem recriar (%).', v_constraint_def;
+  ELSE
+    IF v_constraint_def IS NOT NULL THEN
+      RAISE NOTICE 'Constraint orders_payment_method_check incompatível em public.orders (%); recriando.', v_constraint_def;
+    ELSE
+      RAISE NOTICE 'Constraint orders_payment_method_check ausente em public.orders; criando.';
+    END IF;
+
+    ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_payment_method_check;
+    ALTER TABLE public.orders ADD CONSTRAINT orders_payment_method_check
+      CHECK (
+        payment_method IS NULL OR
+        payment_method IN (
+          'pix',
+          'abacate_pix',
+          'credit_card',
+          'cash_on_delivery',
+          'stripe_online',
+          'cash',
+          'pix_pos',
+          'debit_card'
+        )
+      );
+  END IF;
+END $$;
 
 
 -- ------------------------------------------------------------------------------
@@ -294,7 +344,33 @@ CREATE TRIGGER cart_items_validate_variant_trg
 
 
 -- ------------------------------------------------------------------------------
+-- 3c. Tabela server-only public.settings_migration_snapshots
+--     Preserva o valor JSONB original, jsonb_typeof(value) (ex.: 'string' em
+--     pickup_address vs 'object' em delivery_settings) e updated_at antes da
+--     atualização de public.settings, permitindo rollback fiel sem coerção.
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.settings_migration_snapshots (
+  migration_version   TEXT NOT NULL,
+  setting_key         TEXT NOT NULL,
+  existed             BOOLEAN NOT NULL,
+  previous_value      JSONB NULL,
+  previous_jsonb_type TEXT NULL,
+  previous_updated_at TIMESTAMPTZ NULL,
+  captured_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (migration_version, setting_key)
+);
+
+ALTER TABLE public.settings_migration_snapshots ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.settings_migration_snapshots FROM PUBLIC;
+REVOKE ALL ON TABLE public.settings_migration_snapshots FROM anon;
+REVOKE ALL ON TABLE public.settings_migration_snapshots FROM authenticated;
+GRANT ALL ON TABLE public.settings_migration_snapshots TO service_role;
+
+
+-- ------------------------------------------------------------------------------
 -- 4. Atualizar public.settings com origem oficial e modo per_km (idempotente)
+--    Captura snapshot exato em settings_migration_snapshots ANTES de alterar.
 --    Preserva coordenadas manuais customizadas (coords_source = 'manual' distintas
 --    das coordenadas legadas incorretas -19.7595, -43.8514).
 --    Preserva shipping_zones e todos os seus dados intactos.
@@ -332,6 +408,27 @@ DECLARE
   v_new_delivery       JSONB;
   v_new_pickup         JSONB;
 BEGIN
+  -- Capturar snapshot exato de pickup_address e delivery_settings ANTES de atualizar public.settings
+  INSERT INTO public.settings_migration_snapshots (
+    migration_version,
+    setting_key,
+    existed,
+    previous_value,
+    previous_jsonb_type,
+    previous_updated_at
+  )
+  SELECT
+    '20261222140000_km_based_shipping',
+    k.setting_key,
+    (s.key IS NOT NULL),
+    s.value,
+    CASE WHEN s.key IS NOT NULL THEN jsonb_typeof(s.value) ELSE NULL END,
+    s.updated_at
+  FROM unnest(ARRAY['pickup_address', 'delivery_settings']) AS k(setting_key)
+  LEFT JOIN public.settings s
+    ON s.key = k.setting_key
+  ON CONFLICT (migration_version, setting_key) DO NOTHING;
+
   SELECT value INTO v_delivery_val FROM public.settings WHERE key = 'delivery_settings';
   SELECT value INTO v_pickup_val   FROM public.settings WHERE key = 'pickup_address';
 
@@ -536,13 +633,17 @@ END $$;
 
 
 -- ------------------------------------------------------------------------------
--- 6. Compatibilidade transitória para checkout antigo em abas abertas (FASE 1)
---    NÃO remove políticas RLS legadas de orders/order_items/stock_movements nem
---    revoga decrement_checkout_stock aqui; isso ocorre somente na FASE 2
+-- 6. Preparação aditiva antes do cutover de RLS (FASE 1)
+--    Em produção, order_items e stock_movements já exigem is_admin(), logo o
+--    checkout legado direto do cliente NÃO funciona integralmente durante a
+--    transição. Esta Fase 1 apenas prepara as estruturas aditivas antes do
+--    deploy imediato das Edge Functions + novo Frontend e NÃO altera a policy
+--    de INSERT em orders ("Clientes criam pedidos") nem revoga o GRANT de
+--    decrement_checkout_stock aqui; o cutover restritivo ocorre apenas na FASE 2
 --    (20261223120000_km_based_shipping_rls_cutover.sql).
 --    Atualiza decrement_checkout_stock apenas para definir bypass transacional
---    local durante a convivência com prevent_direct_stock_change(), mantendo
---    todas as validações originais e o GRANT existente para authenticated.
+--    local compatível com prevent_direct_stock_change(), mantendo validações e
+--    o GRANT existente até a aplicação da Fase 2.
 -- ------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.decrement_checkout_stock(
   p_product_id UUID,

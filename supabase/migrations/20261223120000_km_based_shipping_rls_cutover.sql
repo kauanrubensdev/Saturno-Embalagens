@@ -1,19 +1,37 @@
 -- ==============================================================================
--- MIGRATION (FASE 2 — CUTOVER RESTRITIVO DE RLS E PERMISSÕES LEGADAS)
+-- MIGRATION (FASE 2 — CUTOVER RESTRITIVO DE RLS E PERMISSÕES LEGADAS — PG 17)
 -- Data: 2026-12-23
 --
+-- AMBIENTE E MÉTODO DE APLICAÇÃO:
+--   - Alvo: Supabase PostgreSQL 17 com histórico remoto de migrations VAZIO.
+--   - Aplicar MANUALMENTE e INDIVIDUALMENTE via SQL Editor ou psql somente
+--     após concluir os pré-requisitos abaixo (NUNCA usar `supabase db push` ou
+--     `supabase migration repair`).
+--
+-- CENÁRIO REAL DE PRODUÇÃO:
+--   - Em produção, `order_items` (INSERT) e `stock_movements` já são exclusivos
+--     de administrador (`is_admin()`), não havendo fluxo legado cliente-direto
+--     completo funcional.
+--   - Este cutover remove `"Clientes criam pedidos"` em `public.orders` (que
+--     ainda permitia `is_owner(user_id)`), substitui por `"Admin insere pedidos"`,
+--     garante a inexistência de policies permissivas em `order_items`,
+--     `stock_movements` e `products`, e revoga `decrement_checkout_stock` de
+--     `PUBLIC, anon, authenticated` (restringindo a `service_role`).
+--
 -- PRÉ-REQUISITOS OBRIGATÓRIOS ANTES DE EXECUTAR EM PRODUÇÃO:
---   1. Fase 1 (20261222140000_km_based_shipping.sql) aplicada e validada.
---   2. Edge Functions (calculate-shipping e create-order) publicadas e validadas.
---   3. Novo Frontend publicado, validado e ativo para todos os usuários.
---   4. Janela de tolerância para clientes com páginas antigas abertas expirada
---      (tráfego zerado nas chamadas legadas calculate_order_shipping,
---       decrement_checkout_stock e INSERT direto de clientes em orders).
---   5. Snapshot de pg_policies capturado antes do cutover:
+--   1. Baseline pré-publicação capturado (`scripts/verify-pre-publish.sql`),
+--      incluindo snapshot de `pg_policies`:
 --      SELECT policyname, cmd, qual, with_check
 --      FROM pg_policies
 --      WHERE schemaname = 'public'
 --        AND tablename IN ('orders', 'order_items', 'stock_movements', 'products');
+--   2. Fase 1 (`20261222140000_km_based_shipping.sql`) aplicada individualmente
+--      e validada via `scripts/verify-post-fase1.sql` (confirmando inclusive o
+--      snapshot em `public.settings_migration_snapshots`).
+--   3. Edge Functions (`calculate-shipping` e `create-order`) publicadas e
+--      validadas em produção.
+--   4. Novo Frontend publicado, validado e ativo em produção.
+--   5. Após executar esta Fase 2, validar com `scripts/verify-post-fase2.sql`.
 -- ==============================================================================
 
 -- 1. orders: impedir inserção direta de clientes (somente service_role via RPC ou admin)
