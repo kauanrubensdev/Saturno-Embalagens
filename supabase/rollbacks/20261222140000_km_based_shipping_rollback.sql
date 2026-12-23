@@ -32,12 +32,16 @@
 --   original de updated_at permanece auditável em
 --   public.settings_migration_snapshots.previous_updated_at.
 --
--- ATOMICIDADE / SNAPSHOTS OBRIGATÓRIOS:
+-- EXECUÇÃO TRANSACIONAL INTEGRAL / SNAPSHOTS OBRIGATÓRIOS:
 --   Todo o script roda em uma única transação (BEGIN ... COMMIT). A ausência
 --   da tabela de snapshots, de qualquer snapshot obrigatório (pickup_address,
---   delivery_settings) ou um snapshot inválido/divergente gera RAISE EXCEPTION
+--   delivery_settings) ou um snapshot inválido (existed=false, previous_value
+--   NULL, tipo JSON ausente ou diferente de 'string' / 'object', formatos
+--   confirmados em produção) gera RAISE EXCEPTION
 --   (ROLLBACK_ABORTED), revertendo TODA a transação — sem reversão parcial
---   silenciosa. Execute em sessão única (ex.: psql -v ON_ERROR_STOP=1 -f).
+--   silenciosa. SQL Editor: executar o arquivo INTEIRO de uma vez (se a sessão ficar em
+--   "current transaction is aborted", executar ROLLBACK;). psql:
+--   psql -v ON_ERROR_STOP=1 -f <arquivo> (sem --single-transaction).
 -- ==============================================================================
 
 BEGIN;
@@ -64,6 +68,7 @@ DECLARE
   v_snap              RECORD;
   v_found_pickup      BOOLEAN := false;
   v_found_delivery    BOOLEAN := false;
+  v_expected_type     TEXT;
 BEGIN
   IF to_regclass('public.settings_migration_snapshots') IS NULL THEN
     RAISE EXCEPTION 'ROLLBACK_ABORTED: tabela public.settings_migration_snapshots não encontrada; nenhuma alteração aplicada.';
@@ -88,6 +93,9 @@ BEGIN
       c_migration_version;
   END IF;
 
+  -- Validação estrita contra os formatos originais confirmados em produção:
+  --   pickup_address    -> jsonb_typeof = 'string'
+  --   delivery_settings -> jsonb_typeof = 'object'
   FOR v_snap IN
     SELECT setting_key, existed, previous_value, previous_jsonb_type
     FROM public.settings_migration_snapshots
@@ -95,45 +103,59 @@ BEGIN
       AND setting_key IN ('pickup_address', 'delivery_settings')
     ORDER BY setting_key ASC
   LOOP
-    IF v_snap.existed AND v_snap.previous_value IS NULL THEN
-      RAISE EXCEPTION 'ROLLBACK_ABORTED: snapshot inválido para setting_key=% (existed=true com previous_value NULL).',
+    v_expected_type := CASE v_snap.setting_key
+      WHEN 'pickup_address' THEN 'string'
+      WHEN 'delivery_settings' THEN 'object'
+    END;
+
+    IF v_snap.existed IS DISTINCT FROM true THEN
+      RAISE EXCEPTION 'ROLLBACK_ABORTED: snapshot inválido para setting_key=% (existed=%; produção confirmou que a chave existia antes da migration).',
+        v_snap.setting_key, v_snap.existed;
+    END IF;
+
+    IF v_snap.previous_value IS NULL THEN
+      RAISE EXCEPTION 'ROLLBACK_ABORTED: snapshot inválido para setting_key=% (previous_value NULL).',
         v_snap.setting_key;
     END IF;
-    IF v_snap.existed AND v_snap.previous_jsonb_type IS NOT NULL
-      AND jsonb_typeof(v_snap.previous_value) IS DISTINCT FROM v_snap.previous_jsonb_type
-    THEN
-      RAISE EXCEPTION 'ROLLBACK_ABORTED: divergência de tipo no snapshot para setting_key=% (esperado %, obtido %).',
-        v_snap.setting_key, v_snap.previous_jsonb_type, jsonb_typeof(v_snap.previous_value);
+
+    IF v_snap.previous_jsonb_type IS NULL THEN
+      RAISE EXCEPTION 'ROLLBACK_ABORTED: snapshot inválido para setting_key=% (tipo JSON ausente em previous_jsonb_type).',
+        v_snap.setting_key;
+    END IF;
+
+    IF v_snap.previous_jsonb_type IS DISTINCT FROM v_expected_type THEN
+      RAISE EXCEPTION 'ROLLBACK_ABORTED: snapshot inválido para setting_key=% (tipo registrado % incompatível com o formato confirmado em produção: %).',
+        v_snap.setting_key, v_snap.previous_jsonb_type, v_expected_type;
+    END IF;
+
+    IF jsonb_typeof(v_snap.previous_value) IS DISTINCT FROM v_expected_type THEN
+      RAISE EXCEPTION 'ROLLBACK_ABORTED: snapshot inválido para setting_key=% (previous_value com tipo % incompatível com o formato confirmado em produção: %).',
+        v_snap.setting_key, jsonb_typeof(v_snap.previous_value), v_expected_type;
     END IF;
   END LOOP;
 
-  -- Aplicação (somente após validação completa)
+  -- Aplicação (somente após validação completa de AMBOS os snapshots)
   FOR v_snap IN
-    SELECT setting_key, existed, previous_value, previous_updated_at
+    SELECT setting_key, previous_value, previous_updated_at
     FROM public.settings_migration_snapshots
     WHERE migration_version = '20261222140000_km_based_shipping'
       AND setting_key IN ('pickup_address', 'delivery_settings')
     ORDER BY setting_key ASC
   LOOP
-    IF v_snap.existed THEN
-      -- Nota: set_settings_updated_at (BEFORE UPDATE) sobrescreve updated_at com NOW()
-      -- no ramo DO UPDATE; trigger mantido ativo intencionalmente.
-      INSERT INTO public.settings (key, value, updated_at)
-      VALUES (
-        v_snap.setting_key,
-        v_snap.previous_value,
-        COALESCE(v_snap.previous_updated_at, NOW())
-      )
-      ON CONFLICT (key) DO UPDATE
-        SET value = EXCLUDED.value,
-            updated_at = EXCLUDED.updated_at;
+    -- Nota: set_settings_updated_at (BEFORE UPDATE) sobrescreve updated_at com NOW()
+    -- no ramo DO UPDATE; trigger mantido ativo intencionalmente.
+    INSERT INTO public.settings (key, value, updated_at)
+    VALUES (
+      v_snap.setting_key,
+      v_snap.previous_value,
+      COALESCE(v_snap.previous_updated_at, NOW())
+    )
+    ON CONFLICT (key) DO UPDATE
+      SET value = EXCLUDED.value,
+          updated_at = EXCLUDED.updated_at;
 
-      RAISE NOTICE 'Setting % restaurado exatamente do snapshot (jsonb_typeof = %).',
-        v_snap.setting_key, jsonb_typeof(v_snap.previous_value);
-    ELSE
-      RAISE WARNING 'Snapshot indica que setting_key=% não existia antes da migration % (existed=false); registro preservado em public.settings sem DELETE.',
-        v_snap.setting_key, c_migration_version;
-    END IF;
+    RAISE NOTICE 'Setting % restaurado exatamente do snapshot (jsonb_typeof = %).',
+      v_snap.setting_key, jsonb_typeof(v_snap.previous_value);
   END LOOP;
 END $$;
 

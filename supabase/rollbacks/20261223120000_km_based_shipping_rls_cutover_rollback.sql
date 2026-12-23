@@ -23,7 +23,22 @@
 --   Confirme no resultado de `scripts/verify-pre-publish.sql` (pg_policies)
 --   capturado antes da Fase 2 se a policy `"Clientes criam pedidos"` utilizava
 --   exatamente `public.is_owner(user_id)`.
+--
+-- EXECUÇÃO TRANSACIONAL INTEGRAL (APLICAÇÃO MANUAL):
+--   O script inteiro está envolto em BEGIN; ... COMMIT;. Todas as instruções
+--   são compatíveis com bloco transacional (sem CREATE INDEX CONCURRENTLY,
+--   VACUUM, ALTER TYPE ... ADD VALUE, ALTER SYSTEM ou COMMIT/ROLLBACK internos).
+--   Qualquer erro aborta a transação inteira: nada é aplicado parcialmente.
+--   NOTIFY pgrst só é entregue após o COMMIT.
+--   - SQL Editor do Supabase: colar e executar o arquivo INTEIRO de uma vez.
+--     Se a sessão permanecer em estado "current transaction is aborted",
+--     executar ROLLBACK; antes de qualquer nova tentativa.
+--   - psql: psql -v ON_ERROR_STOP=1 -f <arquivo> (não usar --single-transaction,
+--     pois o próprio script controla a transação).
 -- ==============================================================================
+
+BEGIN;
+
 
 -- 1. orders: restaurar policy de INSERT observada em produção (is_owner(user_id))
 DROP POLICY IF EXISTS "Admin insere pedidos" ON public.orders;
@@ -63,3 +78,5 @@ GRANT EXECUTE ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) T
 
 -- 4. Recarregar schema cache do PostgREST
 NOTIFY pgrst, 'reload schema';
+
+COMMIT;

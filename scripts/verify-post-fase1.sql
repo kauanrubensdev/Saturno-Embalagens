@@ -180,21 +180,21 @@ LEFT JOIN snap_rows sr ON sr.setting_key = esk.setting_key
 ORDER BY esk.setting_key ASC;
 
 -- ------------------------------------------------------------------------------
--- 4. Novos valores de public.settings
+-- 4. Novos valores de public.settings — exporta EXCLUSIVAMENTE pickup_address
+--    e delivery_settings (nenhuma outra chave, evitando exposição de
+--    configurações sensíveis).
 -- ------------------------------------------------------------------------------
 WITH expected_keys(setting_key) AS (
   VALUES
     ('pickup_address'),
-    ('delivery_settings'),
-    ('payment_methods'),
-    ('orders_stock')
+    ('delivery_settings')
 ),
 settings_xml AS (
   SELECT
     CASE
       WHEN to_regclass('public.settings') IS NOT NULL THEN
         query_to_xml(
-          'SELECT key, jsonb_typeof(value) AS jsonb_type, value::text AS value_text, updated_at FROM public.settings ORDER BY key',
+          'SELECT key, jsonb_typeof(value) AS jsonb_type, value::text AS value_text, updated_at FROM public.settings WHERE key IN (''pickup_address'', ''delivery_settings'') ORDER BY key',
           false, false, ''
         )
       ELSE NULL::xml
@@ -215,14 +215,14 @@ settings_rows AS (
 )
 SELECT
   '04a_settings_dump' AS check_section,
-  COALESCE(ek.setting_key, sr.key) AS setting_key,
+  ek.setting_key,
   (sr.key IS NOT NULL) AS key_exists,
   sr.jsonb_type,
   sr.value_text,
   sr.updated_at
 FROM expected_keys ek
-FULL OUTER JOIN settings_rows sr ON sr.key = ek.setting_key
-ORDER BY (ek.setting_key IS NOT NULL) DESC, setting_key ASC;
+LEFT JOIN settings_rows sr ON sr.key = ek.setting_key
+ORDER BY ek.setting_key ASC;
 
 WITH parsed_settings AS (
   SELECT

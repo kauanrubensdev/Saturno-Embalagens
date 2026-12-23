@@ -32,7 +32,22 @@
 --      validadas em produção.
 --   4. Novo Frontend publicado, validado e ativo em produção.
 --   5. Após executar esta Fase 2, validar com `scripts/verify-post-fase2.sql`.
+--
+-- EXECUÇÃO TRANSACIONAL INTEGRAL (APLICAÇÃO MANUAL):
+--   O script inteiro está envolto em BEGIN; ... COMMIT;. Todas as instruções
+--   são compatíveis com bloco transacional (sem CREATE INDEX CONCURRENTLY,
+--   VACUUM, ALTER TYPE ... ADD VALUE, ALTER SYSTEM ou COMMIT/ROLLBACK internos).
+--   Qualquer erro aborta a transação inteira: nada é aplicado parcialmente.
+--   NOTIFY pgrst só é entregue após o COMMIT.
+--   - SQL Editor do Supabase: colar e executar o arquivo INTEIRO de uma vez.
+--     Se a sessão permanecer em estado "current transaction is aborted",
+--     executar ROLLBACK; antes de qualquer nova tentativa.
+--   - psql: psql -v ON_ERROR_STOP=1 -f <arquivo> (não usar --single-transaction,
+--     pois o próprio script controla a transação).
 -- ==============================================================================
+
+BEGIN;
+
 
 -- 1. orders: impedir inserção direta de clientes (somente service_role via RPC ou admin)
 DROP POLICY IF EXISTS "Clientes criam pedidos" ON public.orders;
@@ -60,3 +75,5 @@ GRANT EXECUTE ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) T
 
 -- 6. Recarregar schema cache do PostgREST
 NOTIFY pgrst, 'reload schema';
+
+COMMIT;

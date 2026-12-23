@@ -2144,6 +2144,64 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2, Rollbacks & Verify Scr
     assert.match(posFn, /IF\s+v_consolidated\.variant_id\s+IS\s+NOT\s+NULL[\s\S]*?UPDATE\s+public\.product_variants[\s\S]*?ELSE[\s\S]*?UPDATE\s+public\.products/i);
   });
 
+  it('wraps Fase 1, Fase 2 and both rollbacks in a single BEGIN/COMMIT with only transaction-compatible statements and no swallowed errors', async () => {
+    const files = [
+      ['migrations', '20261222140000_km_based_shipping.sql'],
+      ['migrations', '20261223120000_km_based_shipping_rls_cutover.sql'],
+      ['rollbacks', '20261222140000_km_based_shipping_rollback.sql'],
+      ['rollbacks', '20261223120000_km_based_shipping_rls_cutover_rollback.sql'],
+    ];
+    for (const [dir, name] of files) {
+      const raw = await fs.readFile(path.join(REPO_ROOT, 'supabase', dir, name), 'utf8');
+      const active = stripSqlComments(raw).trim();
+      const activeNoStrings = stripSqlCommentsAndLiterals(raw);
+
+      assert.match(active, /^BEGIN\s*;/i, `${name} must start with BEGIN;`);
+      assert.match(active, /COMMIT\s*;$/i, `${name} must end with COMMIT;`);
+      assert.equal((active.match(/^\s*BEGIN\s*;/gim) || []).length, 1, `${name} must have exactly one BEGIN;`);
+      assert.equal((active.match(/^\s*COMMIT\s*;/gim) || []).length, 1, `${name} must have exactly one COMMIT;`);
+      assert.doesNotMatch(
+        activeNoStrings,
+        /\bCONCURRENTLY\b|\bVACUUM\b|\bADD\s+VALUE\b|\bALTER\s+SYSTEM\b|\bCREATE\s+DATABASE\b|\bSTART\s+TRANSACTION\b|\bSAVEPOINT\b|^\s*ROLLBACK\s*;|^\s*END\s+TRANSACTION\b/im,
+        `${name} must not contain statements incompatible with a transaction block`,
+      );
+      assert.match(raw, /EXECUÇÃO TRANSACIONAL INTEGRAL/, `${name} must document transactional execution`);
+
+      // No error swallowing outside function bodies: only prevent_direct_stock_change may catch JSON parse errors
+      const totalHandlers = (activeNoStrings.match(/\bEXCEPTION\s+WHEN\b/gi) || []).length;
+      if (name === '20261222140000_km_based_shipping.sql') {
+        const fn = extractCreateFunctionBlock(stripSqlComments(raw), 'prevent_direct_stock_change');
+        assert.ok(fn);
+        const fnHandlers = (fn.match(/\bEXCEPTION\s+WHEN\b/gi) || []).length;
+        assert.equal(totalHandlers, fnHandlers, 'Fase 1 must not swallow errors outside prevent_direct_stock_change');
+      } else {
+        assert.equal(totalHandlers, 0, `${name} must not swallow errors`);
+      }
+    }
+  });
+
+  it('rejects invalid Fase 1 rollback snapshots (missing, existed=false, NULL value, missing or incompatible JSON type)', async () => {
+    const raw = await fs.readFile(
+      path.join(REPO_ROOT, 'supabase', 'rollbacks', '20261222140000_km_based_shipping_rollback.sql'),
+      'utf8',
+    );
+    const active = stripSqlComments(raw);
+    assert.match(active, /WHEN\s+'pickup_address'\s+THEN\s+'string'/i);
+    assert.match(active, /WHEN\s+'delivery_settings'\s+THEN\s+'object'/i);
+    assert.match(active, /IF\s+v_snap\.existed\s+IS\s+DISTINCT\s+FROM\s+true\s+THEN\s+RAISE\s+EXCEPTION/i);
+    assert.match(active, /IF\s+v_snap\.previous_value\s+IS\s+NULL\s+THEN\s+RAISE\s+EXCEPTION/i);
+    assert.match(active, /IF\s+v_snap\.previous_jsonb_type\s+IS\s+NULL\s+THEN\s+RAISE\s+EXCEPTION/i);
+    assert.match(active, /IF\s+v_snap\.previous_jsonb_type\s+IS\s+DISTINCT\s+FROM\s+v_expected_type\s+THEN\s+RAISE\s+EXCEPTION/i);
+    assert.match(active, /IF\s+jsonb_typeof\(v_snap\.previous_value\)\s+IS\s+DISTINCT\s+FROM\s+v_expected_type\s+THEN\s+RAISE\s+EXCEPTION/i);
+    assert.doesNotMatch(active, /RAISE\s+WARNING/i, 'rollback must never degrade invalid snapshots to warnings');
+    // Validation loop runs entirely before the single write loop
+    const firstException = active.search(/RAISE\s+EXCEPTION\s+'ROLLBACK_ABORTED/i);
+    const lastException = active.lastIndexOf('ROLLBACK_ABORTED');
+    const firstWrite = active.search(/INSERT\s+INTO\s+public\.settings\s*\(/i);
+    assert.ok(firstException >= 0 && firstWrite > lastException, 'all validations must precede the first write to public.settings');
+    assert.equal((active.match(/INSERT\s+INTO\s+public\.settings\s*\(/gi) || []).length, 1);
+  });
+
   it('enforces strictly read-only SQL (BEGIN TRANSACTION READ ONLY ... COMMIT, zero write commands) across all 3 scripts/verify-*.sql', async () => {
     const scriptsDir = path.join(REPO_ROOT, 'scripts');
     const dirEntries = await fs.readdir(scriptsDir);
@@ -2226,6 +2284,11 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2, Rollbacks & Verify Scr
     ]) {
       assert.ok(post1Sql.includes(token), `verify-post-fase1.sql must inspect ${token}`);
     }
+    // settings export restricted exclusively to pickup_address and delivery_settings
+    assert.match(post1Sql, /FROM public\.settings WHERE key IN \(''pickup_address'', ''delivery_settings''\) ORDER BY key/);
+    assert.doesNotMatch(post1Sql, /FROM public\.settings ORDER BY key/);
+    assert.doesNotMatch(post1Sql, /FULL\s+OUTER\s+JOIN/i);
+    assert.doesNotMatch(post1Sql, /\('payment_methods'\)|\('orders_stock'\)/);
 
     const post2Sql = contentsByFile.get('verify-post-fase2.sql');
     for (const token of [
