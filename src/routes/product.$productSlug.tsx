@@ -50,14 +50,6 @@ export interface ProductSizeVariant {
   stock_quantity?: number;
 }
 
-const FALLBACK_DEFAULT_SIZE: ProductSizeVariant = { id: '20cm', label: '20cm', price: 20 };
-
-export const DEFAULT_PRODUCT_SIZES: ProductSizeVariant[] = [
-  FALLBACK_DEFAULT_SIZE,
-  { id: '25cm', label: '25cm', price: 25 },
-  { id: '30cm', label: '30cm', price: 30 },
-];
-
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const Route = createFileRoute('/product/$productSlug')({
@@ -73,7 +65,7 @@ function ProductDetailPage() {
   const [loading, setLoading] = useState(true);
   const [errorType, setErrorType] = useState<'not_found' | 'error' | null>(null);
   const [quantity, setQuantity] = useState(1);
-  const [selectedSize, setSelectedSize] = useState<ProductSizeVariant>(FALLBACK_DEFAULT_SIZE);
+  const [selectedSize, setSelectedSize] = useState<ProductSizeVariant | null>(null);
   const [addingToCart, setAddingToCart] = useState(false);
   const [buyingNow, setBuyingNow] = useState(false);
 
@@ -136,26 +128,29 @@ function ProductDetailPage() {
         console.info('[PRODUCT-DETAIL] Optional product_images fetch note:', imgErr);
       }
 
-      // 3. Safely fetch optional product_variants
-      try {
-        const { data: variantsData, error: variantsError } = await supabase
-          .from('product_variants')
-          .select('id, name, sku, price, stock_quantity, is_active, sort_order')
-          .eq('product_id', productData.id)
-          .eq('is_active', true)
-          .order('sort_order', { ascending: true });
+      // 3. Fetch product_variants (do not fail-open on error for variant-enabled catalogs)
+      const { data: variantsData, error: variantsError } = await supabase
+        .from('product_variants')
+        .select('id, name, sku, price, stock_quantity, is_active, sort_order')
+        .eq('product_id', productData.id)
+        .eq('is_active', true)
+        .order('sort_order', { ascending: true });
 
-        if (!variantsError && variantsData && variantsData.length > 0) {
-          productData.product_variants = variantsData as ProductVariantRecord[];
-        }
-      } catch (varErr) {
-        console.info('[PRODUCT-DETAIL] Optional product_variants fetch note:', varErr);
+      if (variantsError) {
+        console.error('[PRODUCT-DETAIL] product_variants fetch error:', variantsError);
+        setErrorType('error');
+        setProduct(null);
+        return;
+      }
+
+      if (variantsData && variantsData.length > 0) {
+        productData.product_variants = variantsData as ProductVariantRecord[];
       }
 
       setProduct(productData);
       setQuantity(1);
 
-      // Extract variants from database if available
+      // Extract active variants from database if available
       let variantsList: ProductSizeVariant[] = [];
       if (productData.product_variants && productData.product_variants.length > 0) {
         const activeVariants = productData.product_variants
@@ -173,12 +168,12 @@ function ProductDetailPage() {
         }
       }
 
-      // If no database variants exist, use standard default sizes
-      if (variantsList.length === 0) {
-        variantsList = DEFAULT_PRODUCT_SIZES;
+      if (variantsList.length > 0) {
+        const firstAvailable = variantsList.find((v) => (v.stock_quantity ?? 0) > 0);
+        setSelectedSize(firstAvailable ?? variantsList[0] ?? null);
+      } else {
+        setSelectedSize(null);
       }
-
-      setSelectedSize(variantsList[0] ?? FALLBACK_DEFAULT_SIZE);
     } catch (err) {
       console.error('[PRODUCT-DETAIL] Error:', err);
       setErrorType('error');
@@ -192,7 +187,7 @@ function ProductDetailPage() {
     fetchProduct();
   }, [fetchProduct]);
 
-  // Derive available variants dynamically
+  // Derive active DB variants dynamically (no fake sizes for simple products)
   const availableVariants: ProductSizeVariant[] = (() => {
     if (product?.product_variants && product.product_variants.length > 0) {
       const activeVariants = product.product_variants
@@ -209,20 +204,44 @@ function ProductDetailPage() {
         }));
       }
     }
-    return DEFAULT_PRODUCT_SIZES;
+    return [];
   })();
 
-  // Unit price comes EXCLUSIVELY from the selected variation
-  const unitPrice = selectedSize ? Number(selectedSize.price) : Number(product?.price ?? 20);
+  const hasDbVariants = availableVariants.length > 0;
+  const activeSelectedVariant = hasDbVariants ? (selectedSize ?? availableVariants[0] ?? null) : null;
 
-  // Stock comes from selected variation if available, otherwise from product base stock
-  const currentStock = selectedSize?.stock_quantity !== undefined ? selectedSize.stock_quantity : (product?.stock_quantity ?? 0);
+  // Unit price and stock come from the selected DB variation or base product (for simple products)
+  const unitPrice = activeSelectedVariant
+    ? Number(activeSelectedVariant.price)
+    : Number(product?.price ?? 0);
+
+  const currentStock = activeSelectedVariant
+    ? Number(activeSelectedVariant.stock_quantity ?? 0)
+    : Number(product?.stock_quantity ?? 0);
   const isAvailable = (product?.is_active ?? false) && currentStock > 0;
   const isLowStock = isAvailable && currentStock <= 5;
+
+  const getValidatedVariantId = (): string | undefined => {
+    if (!hasDbVariants) return undefined;
+    if (
+      activeSelectedVariant?.id &&
+      UUID_REGEX.test(activeSelectedVariant.id) &&
+      product?.product_variants?.some((v) => v.id === activeSelectedVariant.id)
+    ) {
+      return activeSelectedVariant.id;
+    }
+    return undefined;
+  };
 
   const handleAddToCart = async () => {
     if (!user) {
       toast.error('Faça login para adicionar itens ao carrinho');
+      return;
+    }
+
+    const resolvedVariantId = getValidatedVariantId();
+    if (hasDbVariants && !resolvedVariantId) {
+      toast.error('Selecione uma variação válida antes de adicionar ao carrinho.');
       return;
     }
 
@@ -237,7 +256,7 @@ function ProductDetailPage() {
     }
 
     setAddingToCart(true);
-    const result = await addToCart(product.id, quantity);
+    const result = await addToCart(product.id, quantity, resolvedVariantId);
     setAddingToCart(false);
 
     if (result.success) {
@@ -246,6 +265,12 @@ function ProductDetailPage() {
   };
 
   const handleBuyNow = async () => {
+    const resolvedVariantId = getValidatedVariantId();
+    if (hasDbVariants && !resolvedVariantId) {
+      toast.error('Selecione uma variação válida antes de finalizar a compra.');
+      return;
+    }
+
     if (!product || !product.is_active || currentStock <= 0) {
       toast.error('Este produto ou variação não está disponível no momento.');
       return;
@@ -258,18 +283,11 @@ function ProductDetailPage() {
 
     setBuyingNow(true);
     try {
-      const hasDbVariant = Boolean(
-        selectedSize?.id &&
-          UUID_REGEX.test(selectedSize.id) &&
-          product.product_variants?.some((v) => v.id === selectedSize.id)
-      );
-      const resolvedVariantId = hasDbVariant ? selectedSize.id : undefined;
-
       const result = await startBuyNow(
         product.id,
         quantity,
         { ...product, price: unitPrice },
-        selectedSize?.label,
+        activeSelectedVariant?.label,
         unitPrice,
         resolvedVariantId
       );
@@ -573,24 +591,29 @@ function ProductDetailPage() {
               </div>
 
               {/* Size Selector */}
-              {availableVariants.length > 0 && (
+              {availableVariants.length > 0 && activeSelectedVariant && (
                 <div className="mb-5">
                   <div className="flex items-center justify-between mb-2">
                     <label className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--muted-foreground)' }}>
                       Tamanho / Medida
                     </label>
                     <span className="text-xs font-semibold" style={{ color: 'var(--primary)' }}>
-                      Selecionado: {selectedSize.label} ({new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(unitPrice)})
+                      Selecionado: {activeSelectedVariant.label} ({new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(unitPrice)})
                     </span>
                   </div>
                   <div className="grid grid-cols-3 gap-2 sm:gap-3">
                     {availableVariants.map((variant) => {
-                      const isSelected = selectedSize.id === variant.id || selectedSize.label === variant.label;
+                      const isSelected = activeSelectedVariant.id === variant.id || activeSelectedVariant.label === variant.label;
+                      const variantOutOfStock = (variant.stock_quantity ?? 0) <= 0;
                       return (
                         <button
                           key={variant.id}
                           type="button"
-                          onClick={() => setSelectedSize(variant)}
+                          onClick={() => {
+                            setSelectedSize(variant);
+                            const vStock = variant.stock_quantity ?? 0;
+                            setQuantity((prev) => (vStock > 0 ? Math.min(Math.max(1, prev), vStock) : 1));
+                          }}
                           className={`py-2.5 px-2.5 sm:px-3 rounded-xl text-center transition-all border cursor-pointer active:scale-95 flex flex-col items-center justify-center gap-1 ${
                             isSelected
                               ? 'ring-2 ring-primary/40 shadow-sm'
@@ -612,6 +635,11 @@ function ProductDetailPage() {
                           >
                             {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(variant.price)}
                           </span>
+                          {variantOutOfStock && (
+                            <span className="text-[10px] font-semibold" style={{ color: 'var(--destructive)' }}>
+                              Esgotado
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -662,7 +690,7 @@ function ProductDetailPage() {
                     <button
                       type="button"
                       onClick={() => handleQuantityChange(quantity + 1)}
-                      disabled={quantity >= product.stock_quantity}
+                      disabled={quantity >= currentStock}
                       className="w-10 h-10 rounded-xl flex items-center justify-center transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer active:scale-95 border"
                       style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)', color: 'var(--foreground)' }}
                       aria-label="Aumentar quantidade"
@@ -672,7 +700,7 @@ function ProductDetailPage() {
                       </svg>
                     </button>
                     <span className="text-xs ml-1" style={{ color: 'var(--muted-foreground)' }}>
-                      máx. {product.stock_quantity}
+                      máx. {currentStock}
                     </span>
                   </div>
                 </div>

@@ -6,6 +6,10 @@ interface CartItemProps {
   item: {
     id: string;
     product_id: string;
+    variantId?: string | undefined;
+    requiresVariantSelection?: boolean | undefined;
+    selected_size?: string | undefined;
+    selected_price?: number | undefined;
     quantity: number;
     product: {
       id: string;
@@ -23,16 +27,22 @@ export function CartItem({ item }: CartItemProps) {
   const { updateQuantity, removeItem } = useCart();
   const [updating, setUpdating] = useState(false);
 
+  const unitPrice =
+    typeof item.selected_price === 'number' && item.selected_price > 0
+      ? item.selected_price
+      : item.product.price;
+
   const formattedPrice = new Intl.NumberFormat('pt-BR', {
     style: 'currency',
     currency: 'BRL',
-  }).format(item.product.price);
+  }).format(unitPrice);
 
-  const isOutOfStock = item.product.stock_quantity <= 0;
+  const requiresVariantSelection = Boolean(item.requiresVariantSelection);
+  const isOutOfStock = !requiresVariantSelection && item.product.stock_quantity <= 0;
   const isInactive = !item.product.is_active;
-  const isUnavailable = isOutOfStock || isInactive;
+  const isUnavailable = requiresVariantSelection || isOutOfStock || isInactive;
 
-  const subtotal = isUnavailable ? 0 : item.product.price * item.quantity;
+  const subtotal = isUnavailable ? 0 : unitPrice * item.quantity;
   const formattedSubtotal = new Intl.NumberFormat('pt-BR', {
     style: 'currency',
     currency: 'BRL',
@@ -110,12 +120,32 @@ export function CartItem({ item }: CartItemProps) {
         >
           {item.product.name}
         </Link>
-        
+
+        {item.selected_size && (
+          <div className="mt-1">
+            <span
+              className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold"
+              style={{ backgroundColor: 'var(--muted)', color: 'var(--foreground)' }}
+            >
+              Variação: {item.selected_size}
+            </span>
+          </div>
+        )}
+
         <p className="text-xs sm:text-sm mt-0.5" style={{ color: 'var(--muted-foreground)' }}>
           {formattedPrice} un
         </p>
 
-        {isInactive ? (
+        {requiresVariantSelection ? (
+          <Link
+            to="/product/$productSlug"
+            params={{ productSlug: item.product.slug }}
+            className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded text-[11px] font-medium no-underline hover:underline"
+            style={{ backgroundColor: 'rgba(234, 88, 12, 0.12)', color: 'var(--primary)' }}
+          >
+            Selecione uma variação na página do produto
+          </Link>
+        ) : isInactive ? (
           <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded text-[11px] font-medium" style={{ backgroundColor: 'rgba(239, 68, 68, 0.1)', color: 'var(--destructive)' }}>
             Produto indisponível
           </span>

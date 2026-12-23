@@ -1,7 +1,15 @@
 -- ==============================================================================
--- MIGRATION: Frete por Km (TomTom + Geoapify), Cotações Efêmeras, Checkout Atômico,
---            Idempotência, Hardening de RLS/RPC e Correção de Estoque de Variações
+-- MIGRATION (FASE 1 — ADITIVA E TRANSITÓRIA):
+--            Frete por Km (TomTom + Geoapify), Cotações Efêmeras, Checkout Atômico,
+--            Idempotência, Variações em cart_items e Correção de Estoque de Variações
 -- Data: 2026-12-22
+--
+-- COMPATIBILIDADE DE PUBLICAÇÃO:
+--   Esta migration aplica SOMENTE alterações aditivas, novas tabelas/RPCs e
+--   correções compatíveis com AMBOS os checkouts (antigo em abas abertas e novo).
+--   As restrições de RLS e revogação de RPCs legadas ficam isoladas na FASE 2
+--   (20261223120000_km_based_shipping_rls_cutover.sql), aplicada somente após
+--   Edge Functions e Frontend novos estarem validados em produção.
 -- ==============================================================================
 
 -- ------------------------------------------------------------------------------
@@ -175,6 +183,114 @@ END $$;
 CREATE INDEX IF NOT EXISTS stock_movements_variant_id_idx
   ON public.stock_movements (variant_id)
   WHERE variant_id IS NOT NULL;
+
+
+-- ------------------------------------------------------------------------------
+-- 3b. Alterar public.cart_items para suportar variações
+--     Preserva integralmente itens legados existentes (variant_id IS NULL).
+--     Permite múltiplas variações distintas do mesmo produto no mesmo carrinho.
+-- ------------------------------------------------------------------------------
+ALTER TABLE public.cart_items
+  ADD COLUMN IF NOT EXISTS variant_id UUID NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'cart_items_variant_id_fkey'
+      AND conrelid = 'public.cart_items'::regclass
+  ) THEN
+    ALTER TABLE public.cart_items
+      ADD CONSTRAINT cart_items_variant_id_fkey
+      FOREIGN KEY (variant_id) REFERENCES public.product_variants(id) ON DELETE CASCADE;
+  END IF;
+END $$;
+
+-- Remover constraint ou índice único legado que cubra apenas (cart_id, product_id)
+DO $$
+DECLARE
+  v_con RECORD;
+  v_idx RECORD;
+BEGIN
+  FOR v_con IN
+    SELECT c.conname
+    FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    WHERE n.nspname = 'public'
+      AND t.relname = 'cart_items'
+      AND c.contype = 'u'
+      AND (
+        SELECT array_agg(a.attname::TEXT ORDER BY u.ord)
+        FROM unnest(c.conkey) WITH ORDINALITY AS u(attnum, ord)
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = u.attnum
+      ) = ARRAY['cart_id', 'product_id']::TEXT[]
+  LOOP
+    EXECUTE format('ALTER TABLE public.cart_items DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+  END LOOP;
+
+  FOR v_idx IN
+    SELECT i.relname AS index_name
+    FROM pg_index x
+    JOIN pg_class t ON t.oid = x.indrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    JOIN pg_class i ON i.oid = x.indexrelid
+    WHERE n.nspname = 'public'
+      AND t.relname = 'cart_items'
+      AND x.indisunique = true
+      AND NOT x.indisprimary
+      AND x.indpred IS NULL
+      AND (
+        SELECT array_agg(a.attname::TEXT ORDER BY u.ord)
+        FROM unnest(x.indkey) WITH ORDINALITY AS u(attnum, ord)
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = u.attnum
+      ) = ARRAY['cart_id', 'product_id']::TEXT[]
+  LOOP
+    EXECUTE format('DROP INDEX IF EXISTS public.%I', v_idx.index_name);
+  END LOOP;
+END $$;
+
+-- Índice único parcial para produto simples / itens legados (variant_id IS NULL)
+CREATE UNIQUE INDEX IF NOT EXISTS cart_items_cart_product_null_variant_uidx
+  ON public.cart_items (cart_id, product_id)
+  WHERE variant_id IS NULL;
+
+-- Índice único parcial para itens com variação (variant_id IS NOT NULL)
+CREATE UNIQUE INDEX IF NOT EXISTS cart_items_cart_product_variant_uidx
+  ON public.cart_items (cart_id, product_id, variant_id)
+  WHERE variant_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS cart_items_variant_id_idx
+  ON public.cart_items (variant_id)
+  WHERE variant_id IS NOT NULL;
+
+-- Garantir integridade relacional (variant_id pertence a product_id) quando variant_id informado
+CREATE OR REPLACE FUNCTION public.validate_cart_item_variant()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NEW.variant_id IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1
+      FROM public.product_variants pv
+      WHERE pv.id = NEW.variant_id
+        AND pv.product_id = NEW.product_id
+    ) THEN
+      RAISE EXCEPTION 'INVALID_CART_VARIANT: A variação % não pertence ao produto %.', NEW.variant_id, NEW.product_id;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS cart_items_validate_variant_trg ON public.cart_items;
+CREATE TRIGGER cart_items_validate_variant_trg
+  BEFORE INSERT OR UPDATE OF product_id, variant_id ON public.cart_items
+  FOR EACH ROW
+  EXECUTE FUNCTION public.validate_cart_item_variant();
 
 
 -- ------------------------------------------------------------------------------
@@ -420,31 +536,118 @@ END $$;
 
 
 -- ------------------------------------------------------------------------------
--- 6. Hardening de RLS e RPCs
+-- 6. Compatibilidade transitória para checkout antigo em abas abertas (FASE 1)
+--    NÃO remove políticas RLS legadas de orders/order_items/stock_movements nem
+--    revoga decrement_checkout_stock aqui; isso ocorre somente na FASE 2
+--    (20261223120000_km_based_shipping_rls_cutover.sql).
+--    Atualiza decrement_checkout_stock apenas para definir bypass transacional
+--    local durante a convivência com prevent_direct_stock_change(), mantendo
+--    todas as validações originais e o GRANT existente para authenticated.
 -- ------------------------------------------------------------------------------
--- orders: impedir inserção direta de clientes
-DROP POLICY IF EXISTS "Clientes criam pedidos" ON public.orders;
-DROP POLICY IF EXISTS "Admin insere pedidos" ON public.orders;
-CREATE POLICY "Admin insere pedidos"
-  ON public.orders FOR INSERT
-  WITH CHECK (public.is_admin());
+CREATE OR REPLACE FUNCTION public.decrement_checkout_stock(
+  p_product_id UUID,
+  p_quantity INTEGER,
+  p_order_id UUID DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_current_stock INTEGER;
+  v_is_active BOOLEAN;
+  v_caller_id UUID;
+  v_new_stock INTEGER;
+  v_reason TEXT;
+BEGIN
+  v_caller_id := auth.uid();
+  IF v_caller_id IS NULL THEN
+    RAISE EXCEPTION 'Não autorizado: usuário não autenticado.';
+  END IF;
 
--- order_items: impedir inserção direta de clientes
-DROP POLICY IF EXISTS "Clientes e admins inserem itens de pedidos" ON public.order_items;
-DROP POLICY IF EXISTS "Admin insere itens" ON public.order_items;
-CREATE POLICY "Admin insere itens"
-  ON public.order_items FOR INSERT
-  WITH CHECK (public.is_admin());
+  IF p_quantity IS NULL OR p_quantity <= 0 THEN
+    RAISE EXCEPTION 'Quantidade inválida: deve ser um número inteiro maior que zero.';
+  END IF;
 
--- stock_movements: impedir inserção direta de clientes (mantém "Admin gerencia stock_movements")
-DROP POLICY IF EXISTS "Clientes e admins registram stock_movements" ON public.stock_movements;
+  SELECT stock_quantity, is_active
+  INTO v_current_stock, v_is_active
+  FROM public.products
+  WHERE id = p_product_id
+  FOR UPDATE;
 
--- products: garantir remoção de eventual policy permissiva legada
-DROP POLICY IF EXISTS "Clientes reduzem estoque na compra" ON public.products;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Produto com ID % não foi encontrado.', p_product_id;
+  END IF;
 
--- decrement_checkout_stock: restrita exclusivamente a service_role
-REVOKE ALL ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) TO service_role;
+  IF NOT v_is_active THEN
+    RAISE EXCEPTION 'O produto selecionado está inativo e não pode ser comprado.';
+  END IF;
+
+  IF p_order_id IS NOT NULL THEN
+    IF EXISTS (
+      SELECT 1 FROM public.stock_movements
+      WHERE reference = p_order_id::TEXT
+        AND product_id = p_product_id
+        AND movement_type = 'out'
+    ) THEN
+      RETURN jsonb_build_object(
+        'success', true,
+        'already_decremented', true,
+        'product_id', p_product_id,
+        'current_stock', v_current_stock
+      );
+    END IF;
+  END IF;
+
+  IF v_current_stock < p_quantity THEN
+    RAISE EXCEPTION 'Estoque insuficiente para o produto. Disponível: %, Solicitado: %.', v_current_stock, p_quantity;
+  END IF;
+
+  PERFORM set_config('saturno.bypass_stock_trigger', 'true', true);
+
+  v_new_stock := v_current_stock - p_quantity;
+
+  UPDATE public.products
+  SET stock_quantity = v_new_stock,
+      updated_at = NOW()
+  WHERE id = p_product_id;
+
+  IF p_order_id IS NOT NULL THEN
+    v_reason := 'Pedido #' || UPPER(SUBSTRING(p_order_id::TEXT FROM 1 FOR 8));
+  ELSE
+    v_reason := 'Venda / Checkout';
+  END IF;
+
+  INSERT INTO public.stock_movements (
+    product_id,
+    quantity,
+    movement_type,
+    reason,
+    reference,
+    performed_by
+  ) VALUES (
+    p_product_id,
+    p_quantity,
+    'out',
+    v_reason,
+    CASE WHEN p_order_id IS NOT NULL THEN p_order_id::TEXT ELSE NULL END,
+    v_caller_id
+  );
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'already_decremented', false,
+    'product_id', p_product_id,
+    'previous_stock', v_current_stock,
+    'quantity_decremented', p_quantity,
+    'new_stock', v_new_stock
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) TO authenticated;
 
 
 -- ------------------------------------------------------------------------------
@@ -817,6 +1020,15 @@ BEGIN
 
       v_item_total := ROUND(v_var_price * v_consolidated.total_qty, 2);
     ELSE
+      IF EXISTS (
+        SELECT 1
+        FROM public.product_variants pv
+        WHERE pv.product_id = v_consolidated.product_id
+          AND pv.is_active = true
+      ) THEN
+        RAISE EXCEPTION 'VARIANT_REQUIRED: O produto "%" exige seleção de uma variação válida.', v_prod_name;
+      END IF;
+
       IF v_prod_stock < v_consolidated.total_qty THEN
         RAISE EXCEPTION 'INSUFFICIENT_STOCK: Estoque insuficiente para "%". Disponível: %, Solicitado: %.',
           v_prod_name, v_prod_stock, v_consolidated.total_qty;

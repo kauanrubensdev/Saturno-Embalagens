@@ -2,7 +2,8 @@
 -- Saturno Embalagens — PostgreSQL Atomic RPC, RLS & Stock Integrity Test Suite
 --
 -- Usage against an isolated/local Supabase PostgreSQL database with all
--- migrations applied (including 20261222140000_km_based_shipping.sql):
+-- migrations applied (both Fase 1: 20261222140000_km_based_shipping.sql AND
+-- Fase 2: 20261223120000_km_based_shipping_rls_cutover.sql):
 --   psql -v ON_ERROR_STOP=1 -f scripts/test-postgres-rpc.sql
 --
 -- Runs inside a single rolled-back transaction (BEGIN ... ROLLBACK) so no
@@ -83,6 +84,8 @@ DECLARE
   v_prod_2   UUID := gen_random_uuid();
   v_prod_par UUID := gen_random_uuid();
   v_var_id   UUID := gen_random_uuid();
+  v_var_2_id UUID := gen_random_uuid();
+  v_cart_a   UUID := gen_random_uuid();
 
   v_addr_a   UUID := gen_random_uuid();
   v_addr_b   UUID := gen_random_uuid();
@@ -102,6 +105,7 @@ DECLARE
   v_order_geo_id   UUID;
   v_order_idem_id  UUID;
   v_order_pickup_id UUID;
+  v_order_multi_var_id UUID;
   v_order_pos_id   UUID;
   v_deleted_quotes INTEGER;
 
@@ -133,7 +137,9 @@ BEGIN
     (v_prod_par, v_cat_id, 'Caixa Com Variacao',  'caixa-teste-var-' || substr(v_prod_par::text, 1, 8), 10.00, 100, true);
 
   INSERT INTO public.product_variants (id, product_id, name, price, stock_quantity, is_active, sort_order)
-  VALUES (v_var_id, v_prod_par, 'Tamanho P', 12.50, 10, true, 1);
+  VALUES
+    (v_var_id,   v_prod_par, 'Tamanho P', 12.50, 10, true, 1),
+    (v_var_2_id, v_prod_par, 'Tamanho G', 27.80, 6,  true, 2);
 
   INSERT INTO public.addresses (id, user_id, street, number, neighborhood, city, state, zip_code)
   VALUES
@@ -731,6 +737,141 @@ BEGIN
   END IF;
 
   RAISE NOTICE '[PASS] 2G. cleanup_expired_shipping_quotes verified.';
+
+  -- --------------------------------------------------------------------------
+  -- Test H: Two Distinct Variants of Same Product, Independent Stock/Price,
+  --         Single Restock on Cancel, & VARIANT_REQUIRED Base-Price Guard
+  -- --------------------------------------------------------------------------
+  -- H1: Base product with active variants MUST reject variant_id = NULL (VARIANT_REQUIRED)
+  BEGIN
+    SET LOCAL ROLE service_role;
+    PERFORM public.create_ecommerce_order_atomic(
+      v_user_a, 'pickup', NULL, 'Rua Urupema, 150, Santa Luzia - MG', 'abacate_pix',
+      'a@saturno.local', 'Cliente A', NULL, NULL,
+      jsonb_build_array(jsonb_build_object('product_id', v_prod_par, 'variant_id', NULL, 'quantity', 1)),
+      NULL, NULL, NULL, NULL,
+      'pg-key-variant-required-block', 'hash-variant-required-block'
+    );
+    RESET ROLE;
+    RAISE EXCEPTION 'TEST_FAILED: product with active variants must reject NULL variant_id.';
+  EXCEPTION
+    WHEN raise_exception THEN
+      GET STACKED DIAGNOSTICS v_err_msg = MESSAGE_TEXT;
+      IF v_err_msg NOT LIKE 'VARIANT_REQUIRED:%' THEN
+        RAISE EXCEPTION 'Expected VARIANT_REQUIRED, got: %', v_err_msg;
+      END IF;
+  END;
+  RESET ROLE;
+
+  -- H2: Two distinct variants of v_prod_par with independent prices/quantities/stocks
+  SET LOCAL ROLE service_role;
+  v_res := public.create_ecommerce_order_atomic(
+    v_user_a, 'pickup', NULL, 'Rua Urupema, 150, Santa Luzia - MG', 'abacate_pix',
+    'a@saturno.local', 'Cliente A', NULL, NULL,
+    jsonb_build_array(
+      jsonb_build_object('product_id', v_prod_par, 'variant_id', v_var_id,   'quantity', 3),
+      jsonb_build_object('product_id', v_prod_par, 'variant_id', v_var_2_id, 'quantity', 2)
+    ),
+    NULL, NULL, NULL, NULL,
+    'pg-key-multi-variant', 'hash-multi-variant'
+  );
+  RESET ROLE;
+
+  v_order_multi_var_id := (v_res->'order'->>'id')::UUID;
+  -- 3 * 12.50 + 2 * 27.80 = 37.50 + 55.60 = 93.10
+  IF (v_res->'order'->>'subtotal')::NUMERIC <> 93.10 OR (v_res->'order'->>'total')::NUMERIC <> 93.10 THEN
+    RAISE EXCEPTION 'TEST_FAILED: multi-variant subtotal/total mismatch: %', v_res->'order';
+  END IF;
+
+  SELECT stock_quantity INTO v_stock FROM public.product_variants WHERE id = v_var_id;
+  IF v_stock <> 7 THEN
+    RAISE EXCEPTION 'TEST_FAILED: expected v_var_id stock=7, got %', v_stock;
+  END IF;
+  SELECT stock_quantity INTO v_stock FROM public.product_variants WHERE id = v_var_2_id;
+  IF v_stock <> 4 THEN
+    RAISE EXCEPTION 'TEST_FAILED: expected v_var_2_id stock=4, got %', v_stock;
+  END IF;
+  SELECT stock_quantity INTO v_stock FROM public.products WHERE id = v_prod_par;
+  IF v_stock <> 100 THEN
+    RAISE EXCEPTION 'TEST_FAILED: parent product stock must remain 100, got %', v_stock;
+  END IF;
+
+  -- Cancel multi-variant order -> restocks both variants once, parent remains 100
+  PERFORM set_config('request.jwt.claim.sub', v_admin_id::TEXT, true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin_id::TEXT, 'role', 'authenticated')::TEXT, true);
+  SET LOCAL ROLE authenticated;
+
+  v_res := public.admin_update_order_status(v_order_multi_var_id, 'cancelled');
+  IF (v_res->>'restocked')::BOOLEAN IS NOT TRUE OR (v_res->>'total_units')::INTEGER <> 5 THEN
+    RESET ROLE;
+    RAISE EXCEPTION 'TEST_FAILED: expected multi-variant restock total_units=5, got: %', v_res;
+  END IF;
+  v_res := public.admin_update_order_status(v_order_multi_var_id, 'cancelled');
+  IF (v_res->>'restocked')::BOOLEAN IS NOT FALSE THEN
+    RESET ROLE;
+    RAISE EXCEPTION 'TEST_FAILED: repeat cancel of multi-variant order must not restock twice.';
+  END IF;
+  RESET ROLE;
+
+  SELECT stock_quantity INTO v_stock FROM public.product_variants WHERE id = v_var_id;
+  IF v_stock <> 10 THEN RAISE EXCEPTION 'TEST_FAILED: v_var_id expected 10, got %', v_stock; END IF;
+  SELECT stock_quantity INTO v_stock FROM public.product_variants WHERE id = v_var_2_id;
+  IF v_stock <> 6 THEN RAISE EXCEPTION 'TEST_FAILED: v_var_2_id expected 6, got %', v_stock; END IF;
+  SELECT stock_quantity INTO v_stock FROM public.products WHERE id = v_prod_par;
+  IF v_stock <> 100 THEN RAISE EXCEPTION 'TEST_FAILED: v_prod_par expected 100, got %', v_stock; END IF;
+
+  RAISE NOTICE '[PASS] 2H. Multi-variant pricing, stock, single restock & VARIANT_REQUIRED verified.';
+
+  -- --------------------------------------------------------------------------
+  -- Test I: cart_items Multi-Variant Coexistence, NULL Uniqueness & Trigger Guard
+  -- --------------------------------------------------------------------------
+  INSERT INTO public.cart (id, user_id) VALUES (v_cart_a, v_user_a)
+  ON CONFLICT (user_id) DO UPDATE SET updated_at = NOW() RETURNING id INTO v_cart_a;
+
+  -- Legacy NULL row for simple product succeeds; second NULL row for same (cart_id, product_id) fails
+  INSERT INTO public.cart_items (cart_id, product_id, variant_id, quantity)
+  VALUES (v_cart_a, v_prod_1, NULL, 1);
+
+  BEGIN
+    INSERT INTO public.cart_items (cart_id, product_id, variant_id, quantity)
+    VALUES (v_cart_a, v_prod_1, NULL, 2);
+    RAISE EXCEPTION 'TEST_FAILED: duplicate (cart_id, product_id) with NULL variant_id must be rejected.';
+  EXCEPTION
+    WHEN unique_violation THEN
+      NULL;
+  END;
+
+  -- Two distinct variants of the SAME product coexist cleanly in cart_items
+  INSERT INTO public.cart_items (cart_id, product_id, variant_id, quantity)
+  VALUES
+    (v_cart_a, v_prod_par, v_var_id, 2),
+    (v_cart_a, v_prod_par, v_var_2_id, 4);
+
+  -- Duplicate of same (cart_id, product_id, variant_id) rejected
+  BEGIN
+    INSERT INTO public.cart_items (cart_id, product_id, variant_id, quantity)
+    VALUES (v_cart_a, v_prod_par, v_var_id, 1);
+    RAISE EXCEPTION 'TEST_FAILED: duplicate (cart_id, product_id, variant_id) must be rejected.';
+  EXCEPTION
+    WHEN unique_violation THEN
+      NULL;
+  END;
+
+  -- Cross-product variant mismatch rejected by trigger validate_cart_item_variant
+  BEGIN
+    INSERT INTO public.cart_items (cart_id, product_id, variant_id, quantity)
+    VALUES (v_cart_a, v_prod_1, v_var_id, 1);
+    RAISE EXCEPTION 'TEST_FAILED: mismatched (product_id, variant_id) must be rejected.';
+  EXCEPTION
+    WHEN raise_exception THEN
+      GET STACKED DIAGNOSTICS v_err_msg = MESSAGE_TEXT;
+      IF v_err_msg NOT LIKE 'INVALID_CART_VARIANT:%' THEN
+        RAISE EXCEPTION 'Expected INVALID_CART_VARIANT, got: %', v_err_msg;
+      END IF;
+  END;
+
+  RAISE NOTICE '[PASS] 2I. cart_items multi-variant, partial NULL unique indexes & trigger verified.';
   RAISE NOTICE '[PASS] ALL POSTGRESQL RPC & RLS TESTS PASSED SUCCESSFULLY.';
 END $$;
 

@@ -550,6 +550,8 @@ class TransactionalCheckoutSimulator {
     this.addresses = new Map();
     this.products = new Map();
     this.variants = new Map();
+    this.carts = new Map();
+    this.cartItems = [];
     this.quotes = new Map();
     this.orders = new Map();
     this.orderItems = [];
@@ -575,6 +577,8 @@ class TransactionalCheckoutSimulator {
     return {
       products: new Map(Array.from(this.products.entries(), ([k, v]) => [k, { ...v }])),
       variants: new Map(Array.from(this.variants.entries(), ([k, v]) => [k, { ...v }])),
+      carts: new Map(Array.from(this.carts.entries(), ([k, v]) => [k, { ...v }])),
+      cartItems: this.cartItems.map((c) => ({ ...c })),
       quotes: new Map(Array.from(this.quotes.entries(), ([k, v]) => [k, { ...v }])),
       orders: new Map(Array.from(this.orders.entries(), ([k, v]) => [k, { ...v }])),
       orderItems: this.orderItems.map((i) => ({ ...i })),
@@ -585,10 +589,228 @@ class TransactionalCheckoutSimulator {
   _restoreState(snap) {
     this.products = snap.products;
     this.variants = snap.variants;
+    this.carts = snap.carts;
+    this.cartItems = snap.cartItems;
     this.quotes = snap.quotes;
     this.orders = snap.orders;
     this.orderItems = snap.orderItems;
     this.stockMovements = snap.stockMovements;
+  }
+
+  _getOrCreateCart(userId) {
+    for (const c of this.carts.values()) {
+      if (c.user_id === userId) return c;
+    }
+    const cart = { id: this._nextId('00000001'), user_id: userId };
+    this.carts.set(cart.id, cart);
+    return cart;
+  }
+
+  addToCart({ userId, productId, quantity = 1, variantId = null }) {
+    const prod = this.products.get(productId);
+    if (!prod || !prod.is_active) {
+      return { success: false, code: 'PRODUCT_INACTIVE' };
+    }
+
+    const activeVariants = Array.from(this.variants.values()).filter(
+      (v) => v.product_id === productId && v.is_active,
+    );
+
+    let availableStock = prod.stock_quantity;
+    if (activeVariants.length > 0) {
+      if (!variantId) {
+        return { success: false, code: 'VARIANT_REQUIRED' };
+      }
+      const matched = activeVariants.find((v) => v.id === variantId);
+      if (!matched) {
+        return { success: false, code: 'VARIANT_NOT_FOUND' };
+      }
+      if (matched.stock_quantity <= 0) {
+        return { success: false, code: 'INSUFFICIENT_STOCK' };
+      }
+      availableStock = matched.stock_quantity;
+    } else {
+      if (variantId) {
+        return { success: false, code: 'VARIANT_NOT_FOUND' };
+      }
+      if (availableStock <= 0) {
+        return { success: false, code: 'INSUFFICIENT_STOCK' };
+      }
+    }
+
+    const cart = this._getOrCreateCart(userId);
+    const existing = this.cartItems.find(
+      (ci) =>
+        ci.cart_id === cart.id &&
+        ci.product_id === productId &&
+        (ci.variant_id ?? null) === (variantId ?? null),
+    );
+    const nextQty = (existing ? existing.quantity : 0) + quantity;
+    if (nextQty > availableStock) {
+      return { success: false, code: 'INSUFFICIENT_STOCK' };
+    }
+
+    if (existing) {
+      existing.quantity = nextQty;
+      return { success: true, item: { ...existing } };
+    }
+
+    const created = {
+      id: this._nextId('00000002'),
+      cart_id: cart.id,
+      product_id: productId,
+      variant_id: variantId ?? null,
+      quantity,
+    };
+    this.cartItems.push(created);
+    return { success: true, item: { ...created } };
+  }
+
+  insertRawCartRow({ cartId, productId, variantId = null, quantity = 1 }) {
+    if (variantId !== null) {
+      const matched = this.variants.get(variantId);
+      if (!matched || matched.product_id !== productId) {
+        throw new Error('INVALID_CART_VARIANT');
+      }
+      const dupVariant = this.cartItems.some(
+        (ci) => ci.cart_id === cartId && ci.product_id === productId && ci.variant_id === variantId,
+      );
+      if (dupVariant) {
+        throw new Error('UNIQUE_VIOLATION_VARIANT');
+      }
+    } else {
+      const dupNull = this.cartItems.some(
+        (ci) => ci.cart_id === cartId && ci.product_id === productId && ci.variant_id === null,
+      );
+      if (dupNull) {
+        throw new Error('UNIQUE_VIOLATION_NULL_VARIANT');
+      }
+    }
+    const row = {
+      id: this._nextId('00000002'),
+      cart_id: cartId,
+      product_id: productId,
+      variant_id: variantId,
+      quantity,
+    };
+    this.cartItems.push(row);
+    return row;
+  }
+
+  fetchCart(userId) {
+    const cart = this._getOrCreateCart(userId);
+    const rows = this.cartItems.filter((ci) => ci.cart_id === cart.id);
+    const items = rows.map((ci) => {
+      const prod = this.products.get(ci.product_id);
+      const hasActiveVariants = Array.from(this.variants.values()).some(
+        (v) => v.product_id === ci.product_id && v.is_active,
+      );
+      if (ci.variant_id) {
+        const variant = this.variants.get(ci.variant_id);
+        const isActive = Boolean(prod?.is_active && variant?.is_active && variant.product_id === ci.product_id);
+        const stock = variant ? variant.stock_quantity : 0;
+        const price = variant ? variant.price : prod.price;
+        return {
+          ...ci,
+          requiresVariantSelection: false,
+          variantName: variant?.name ?? null,
+          price,
+          stock_quantity: stock,
+          is_active: isActive,
+        };
+      }
+      if (hasActiveVariants) {
+        return {
+          ...ci,
+          requiresVariantSelection: true,
+          variantName: null,
+          price: prod.price,
+          stock_quantity: 0,
+          is_active: false,
+        };
+      }
+      return {
+        ...ci,
+        requiresVariantSelection: false,
+        variantName: null,
+        price: prod.price,
+        stock_quantity: prod.stock_quantity,
+        is_active: Boolean(prod.is_active),
+      };
+    });
+    const subtotal = items.reduce(
+      (sum, it) => (!it.requiresVariantSelection && it.is_active && it.stock_quantity > 0 ? sum + it.price * it.quantity : sum),
+      0,
+    );
+    return {
+      cartId: cart.id,
+      items,
+      hasUnavailableItems: items.some(
+        (it) => it.requiresVariantSelection || !it.is_active || it.stock_quantity <= 0 || it.quantity > it.stock_quantity,
+      ),
+      subtotal: Number(subtotal.toFixed(2)),
+    };
+  }
+
+  updateCartQuantity({ userId, itemId, quantity }) {
+    const view = this.fetchCart(userId);
+    const targetView = view.items.find((i) => i.id === itemId);
+    if (!targetView) return { success: false, code: 'ITEM_NOT_FOUND' };
+    if (targetView.requiresVariantSelection) return { success: false, code: 'VARIANT_REQUIRED' };
+    if (quantity > targetView.stock_quantity) return { success: false, code: 'INSUFFICIENT_STOCK' };
+    const row = this.cartItems.find((c) => c.id === itemId);
+    row.quantity = quantity;
+    return { success: true };
+  }
+
+  startBuyNow({ productId, variantId = null, quantity = 1, clientClaimedPrice = null }) {
+    const prod = this.products.get(productId);
+    if (!prod || !prod.is_active) {
+      return { success: false, code: 'PRODUCT_INACTIVE' };
+    }
+    const activeVariants = Array.from(this.variants.values()).filter(
+      (v) => v.product_id === productId && v.is_active,
+    );
+    if (activeVariants.length > 0) {
+      if (!variantId) {
+        return { success: false, code: 'VARIANT_REQUIRED' };
+      }
+      const variant = activeVariants.find((v) => v.id === variantId);
+      if (!variant || variant.stock_quantity < quantity) {
+        return { success: false, code: 'INSUFFICIENT_STOCK' };
+      }
+      // Authoritatively ignores clientClaimedPrice
+      void clientClaimedPrice;
+      return {
+        success: true,
+        item: {
+          product_id: productId,
+          variant_id: variant.id,
+          variantName: variant.name,
+          quantity,
+          unitPrice: variant.price,
+          stock_quantity: variant.stock_quantity,
+        },
+      };
+    }
+    if (variantId) {
+      return { success: false, code: 'VARIANT_NOT_FOUND' };
+    }
+    if (prod.stock_quantity < quantity) {
+      return { success: false, code: 'INSUFFICIENT_STOCK' };
+    }
+    void clientClaimedPrice;
+    return {
+      success: true,
+      item: {
+        product_id: productId,
+        variant_id: null,
+        variantName: null,
+        quantity,
+        unitPrice: prod.price,
+        stock_quantity: prod.stock_quantity,
+      },
+    };
   }
 
   async createQuote({ userId, addressId, provider, distanceMeters, ttlMinutes = QUOTE_TTL_MINUTES }) {
@@ -781,6 +1003,12 @@ class TransactionalCheckoutSimulator {
             variantName = variant.name;
             itemName = `${prod.name} (${variant.name})`;
           } else {
+            const hasActiveVariants = Array.from(this.variants.values()).some(
+              (v) => v.product_id === prod.id && v.is_active,
+            );
+            if (hasActiveVariants) {
+              throw { status: 422, code: 'VARIANT_REQUIRED' };
+            }
             if (prod.stock_quantity < item.quantity) {
               throw { status: 409, code: 'INSUFFICIENT_STOCK' };
             }
@@ -1259,6 +1487,173 @@ describe('Suite 2 — Local Transactional Simulator (complements PostgreSQL RPC 
     const uniqueOrderIds = new Set(approved.map((r) => r.body.order.id));
     assert.equal(uniqueOrderIds.size, 2);
   });
+
+  it('supports two different variants of the same product with independent quantities, different prices, individual stock, and single restock', async () => {
+    const { sim, userA, addrA, prodParent, varSmall } = setupSimulator();
+    const varLarge = 'eeee0000-0000-4000-8000-000000000002';
+    sim.variants.set(varLarge, {
+      id: varLarge,
+      product_id: prodParent,
+      name: 'Tamanho G',
+      price: 27.8,
+      stock_quantity: 4,
+      is_active: true,
+    });
+
+    // Add two distinct variants of the same product into cart
+    const addSmall = sim.addToCart({ userId: userA, productId: prodParent, variantId: varSmall, quantity: 2 });
+    const addLarge = sim.addToCart({ userId: userA, productId: prodParent, variantId: varLarge, quantity: 3 });
+    assert.equal(addSmall.success, true);
+    assert.equal(addLarge.success, true);
+
+    // Incrementing varSmall again updates ONLY varSmall row without affecting varLarge
+    const addSmallAgain = sim.addToCart({ userId: userA, productId: prodParent, variantId: varSmall, quantity: 1 });
+    assert.equal(addSmallAgain.success, true);
+
+    let cartView = sim.fetchCart(userA);
+    assert.equal(cartView.items.length, 2);
+    const smallRow = cartView.items.find((i) => i.variant_id === varSmall);
+    const largeRow = cartView.items.find((i) => i.variant_id === varLarge);
+    assert.equal(smallRow.quantity, 3);
+    assert.equal(smallRow.price, 12.5);
+    assert.equal(smallRow.stock_quantity, 10);
+    assert.equal(largeRow.quantity, 3);
+    assert.equal(largeRow.price, 27.8);
+    assert.equal(largeRow.stock_quantity, 4);
+    assert.equal(cartView.subtotal, 120.9); // (3 * 12.50) + (3 * 27.80)
+
+    // Individual stock check on updateQuantity: varLarge max 4 rejected for qty 5 while varSmall allows qty 4
+    const exceedLarge = sim.updateCartQuantity({ userId: userA, itemId: largeRow.id, quantity: 5 });
+    assert.equal(exceedLarge.success, false);
+    assert.equal(exceedLarge.code, 'INSUFFICIENT_STOCK');
+    const validSmallUpdate = sim.updateCartQuantity({ userId: userA, itemId: smallRow.id, quantity: 4 });
+    assert.equal(validSmallUpdate.success, true);
+
+    // Traditional cart checkout preserves authoritative prices and decrements ONLY variant stocks
+    cartView = sim.fetchCart(userA);
+    const quote = await sim.createQuote({ userId: userA, addressId: addrA, provider: 'tomtom', distanceMeters: 10000 });
+    const orderRes = await sim.createOrder({
+      userId: userA,
+      deliveryType: 'delivery',
+      shippingAddressId: addrA,
+      shippingQuoteId: quote.id,
+      items: cartView.items.map((i) => ({ product_id: i.product_id, variant_id: i.variant_id, quantity: i.quantity })),
+      idempotencyKey: 'idem-two-variants',
+    });
+
+    assert.equal(orderRes.status, 201);
+    assert.equal(orderRes.body.items.length, 2);
+    assert.equal(orderRes.body.order.subtotal, 133.4); // (4 * 12.50) + (3 * 27.80)
+    assert.equal(orderRes.body.order.total, 150.4); // 133.40 + 17.00
+    assert.equal(sim.variants.get(varSmall).stock_quantity, 6); // 10 - 4
+    assert.equal(sim.variants.get(varLarge).stock_quantity, 1); // 4 - 3
+    assert.equal(sim.products.get(prodParent).stock_quantity, 100); // untouched!
+
+    // Cancel order -> single restock of each variant, zero extra restock on duplicate cancel
+    const cancel1 = await sim.adminCancelOrder(orderRes.body.order.id);
+    assert.equal(cancel1.restocked, true);
+    assert.equal(sim.variants.get(varSmall).stock_quantity, 10);
+    assert.equal(sim.variants.get(varLarge).stock_quantity, 4);
+    assert.equal(sim.products.get(prodParent).stock_quantity, 100);
+    assert.equal(sim.stockMovements.filter((m) => m.movement_type === 'in').length, 2);
+
+    const cancel2 = await sim.adminCancelOrder(orderRes.body.order.id);
+    assert.equal(cancel2.restocked, false);
+    assert.equal(sim.variants.get(varSmall).stock_quantity, 10);
+    assert.equal(sim.variants.get(varLarge).stock_quantity, 4);
+    assert.equal(sim.stockMovements.filter((m) => m.movement_type === 'in').length, 2);
+  });
+
+  it('preserves legacy variant_id NULL carts, enforces partial uniqueness, blocks base-price bypass (VARIANT_REQUIRED), and covers simple + direct buy flows', async () => {
+    const { sim, userA, addrA, prodSimple, prodParent, varSmall } = setupSimulator();
+    const cart = sim._getOrCreateCart(userA);
+
+    // 1. Legacy cart row with variant_id NULL for a simple product -> works seamlessly
+    sim.insertRawCartRow({ cartId: cart.id, productId: prodSimple, variantId: null, quantity: 2 });
+    // Partial unique index forbids duplicate NULL variant row on same (cart_id, product_id)
+    assert.throws(
+      () => sim.insertRawCartRow({ cartId: cart.id, productId: prodSimple, variantId: null, quantity: 1 }),
+      /UNIQUE_VIOLATION_NULL_VARIANT/,
+    );
+
+    // 2. Legacy cart row with variant_id NULL for a product that has active variants -> preserved but flagged & blocked
+    const legacyVarRow = sim.insertRawCartRow({ cartId: cart.id, productId: prodParent, variantId: null, quantity: 1 });
+    const viewWithLegacy = sim.fetchCart(userA);
+    assert.equal(viewWithLegacy.items.length, 2);
+    assert.equal(viewWithLegacy.hasUnavailableItems, true);
+    assert.equal(viewWithLegacy.subtotal, 50.0); // Only simple product (2 * 25.00); legacy variant-less row excluded!
+    assert.equal(
+      viewWithLegacy.items.find((i) => i.id === legacyVarRow.id).requiresVariantSelection,
+      true,
+    );
+
+    // Adding a variant-required product without variantId is blocked in addToCart, startBuyNow, AND createOrder (backend/RPC)
+    const addWithoutVar = sim.addToCart({ userId: userA, productId: prodParent, variantId: null, quantity: 1 });
+    assert.equal(addWithoutVar.success, false);
+    assert.equal(addWithoutVar.code, 'VARIANT_REQUIRED');
+
+    const buyNowWithoutVar = sim.startBuyNow({
+      productId: prodParent,
+      variantId: null,
+      quantity: 1,
+      clientClaimedPrice: 1.0,
+    });
+    assert.equal(buyNowWithoutVar.success, false);
+    assert.equal(buyNowWithoutVar.code, 'VARIANT_REQUIRED');
+
+    const quoteBypass = await sim.createQuote({ userId: userA, addressId: addrA, provider: 'tomtom', distanceMeters: 5000 });
+    const rpcBypassRes = await sim.createOrder({
+      userId: userA,
+      deliveryType: 'delivery',
+      shippingAddressId: addrA,
+      shippingQuoteId: quoteBypass.id,
+      items: [{ product_id: prodParent, variant_id: null, quantity: 1 }],
+      idempotencyKey: 'idem-bypass-variant-required',
+    });
+    assert.equal(rpcBypassRes.status, 422);
+    assert.equal(rpcBypassRes.body.code, 'VARIANT_REQUIRED');
+
+    // 3. Direct purchase (startBuyNow) with simple product (uses authoritative DB price even if client claims 1.00)
+    const simpleBuyNow = sim.startBuyNow({
+      productId: prodSimple,
+      variantId: null,
+      quantity: 2,
+      clientClaimedPrice: 1.0,
+    });
+    assert.equal(simpleBuyNow.success, true);
+    assert.equal(simpleBuyNow.item.unitPrice, 25.0);
+
+    const simpleOrderRes = await sim.createOrder({
+      userId: userA,
+      deliveryType: 'pickup',
+      items: [{ product_id: prodSimple, variant_id: null, quantity: 2 }],
+      idempotencyKey: 'idem-simple-buy-now',
+    });
+    assert.equal(simpleOrderRes.status, 201);
+    assert.equal(simpleOrderRes.body.order.subtotal, 50.0);
+    assert.equal(sim.products.get(prodSimple).stock_quantity, 3); // 5 - 2
+
+    // 4. Direct purchase (startBuyNow) with valid variant uses variant price & decrements only variant stock
+    const variantBuyNow = sim.startBuyNow({
+      productId: prodParent,
+      variantId: varSmall,
+      quantity: 2,
+      clientClaimedPrice: 1.0,
+    });
+    assert.equal(variantBuyNow.success, true);
+    assert.equal(variantBuyNow.item.unitPrice, 12.5);
+
+    const varBuyNowRes = await sim.createOrder({
+      userId: userA,
+      deliveryType: 'pickup',
+      items: [{ product_id: prodParent, variant_id: varSmall, quantity: 2 }],
+      idempotencyKey: 'idem-var-buy-now',
+    });
+    assert.equal(varBuyNowRes.status, 201);
+    assert.equal(varBuyNowRes.body.order.subtotal, 25.0);
+    assert.equal(sim.variants.get(varSmall).stock_quantity, 8);
+    assert.equal(sim.products.get(prodParent).stock_quantity, 100);
+  });
 });
 
 // =============================================================================
@@ -1275,8 +1670,8 @@ function extractCreateFunctionBlock(sql, fnName) {
   return match ? match[0] : null;
 }
 
-describe('Suite 3 — Static SQL Audit of 20261222140000_km_based_shipping.sql', () => {
-  it('enforces server-only RLS, grants, and ToS compliance on public.shipping_quotes', async () => {
+describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2 & Rollbacks', () => {
+  it('enforces server-only RLS, grants, and ToS compliance on public.shipping_quotes (Fase 1)', async () => {
     const sqlPath = path.join(
       REPO_ROOT,
       'supabase',
@@ -1348,20 +1743,18 @@ describe('Suite 3 — Static SQL Audit of 20261222140000_km_based_shipping.sql',
       sql,
       /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.create_ecommerce_order_atomic\([\s\S]*?\)\s+TO\s+service_role/i,
     );
+    // Fase 1 preserves authenticated execution of decrement_checkout_stock for open legacy checkout tabs
     assert.match(
       sql,
-      /REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+FROM\s+PUBLIC\s*,\s*anon\s*,\s*authenticated/i,
-    );
-    assert.match(
-      sql,
-      /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+TO\s+service_role/i,
+      /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+TO\s+authenticated/i,
     );
 
-    // Locking & deterministic ORDER BY inside create_ecommerce_order_atomic
+    // Locking, deterministic ORDER BY, and VARIANT_REQUIRED inside create_ecommerce_order_atomic
     const atomicFn = extractCreateFunctionBlock(sql, 'create_ecommerce_order_atomic');
     assert.match(atomicFn, /FROM\s+public\.shipping_quotes[\s\S]*?FOR\s+UPDATE/i);
     assert.match(atomicFn, /ORDER\s+BY[\s\S]*?product_id[\s\S]*?ASC[\s\S]*?FROM\s+public\.products[\s\S]*?FOR\s+UPDATE/i);
     assert.match(atomicFn, /ORDER\s+BY[\s\S]*?variant_id[\s\S]*?ASC[\s\S]*?FROM\s+public\.product_variants[\s\S]*?FOR\s+UPDATE/i);
+    assert.match(atomicFn, /VARIANT_REQUIRED/i);
     assert.match(atomicFn, /set_config\(\s*'saturno\.bypass_stock_trigger'\s*,\s*'true'\s*,\s*true\s*\)/i);
 
     // Trigger bypass + service_role + is_admin in prevent_direct_stock_change
@@ -1373,16 +1766,40 @@ describe('Suite 3 — Static SQL Audit of 20261222140000_km_based_shipping.sql',
     assert.match(triggerFn, /public\.is_admin\(\)/i);
   });
 
-  it('preserves shipping_zones, sets official origin -19.780838/-43.936634, and removes client direct insert policies', async () => {
-    const sqlPath = path.join(
+  it('preserves shipping_zones, adds cart_items.variant_id safely, keeps Fase 1 compatible with old checkout, and separates Fase 2 RLS cutover + non-destructive rollbacks', async () => {
+    const fase1Path = path.join(
       REPO_ROOT,
       'supabase',
       'migrations',
       '20261222140000_km_based_shipping.sql',
     );
-    const sql = await fs.readFile(sqlPath, 'utf8');
+    const fase2Path = path.join(
+      REPO_ROOT,
+      'supabase',
+      'migrations',
+      '20261223120000_km_based_shipping_rls_cutover.sql',
+    );
+    const rb1Path = path.join(
+      REPO_ROOT,
+      'supabase',
+      'rollbacks',
+      '20261222140000_km_based_shipping_rollback.sql',
+    );
+    const rb2Path = path.join(
+      REPO_ROOT,
+      'supabase',
+      'rollbacks',
+      '20261223120000_km_based_shipping_rls_cutover_rollback.sql',
+    );
 
-    // shipping_zones preserved intact
+    const [sql, fase2Sql, rb1Sql, rb2Sql] = await Promise.all([
+      fs.readFile(fase1Path, 'utf8'),
+      fs.readFile(fase2Path, 'utf8'),
+      fs.readFile(rb1Path, 'utf8'),
+      fs.readFile(rb2Path, 'utf8'),
+    ]);
+
+    // shipping_zones preserved intact in all migrations
     assert.doesNotMatch(sql, /\b(DROP\s+TABLE|TRUNCATE|DELETE\s+FROM)\b[\s\S]*?shipping_zones/i);
 
     // Official origin coordinates present and legacy wrong coords guarded
@@ -1391,12 +1808,37 @@ describe('Suite 3 — Static SQL Audit of 20261222140000_km_based_shipping.sql',
     assert.match(sql, /-19\.7595/);
     assert.match(sql, /-43\.8514/);
 
-    // Client direct insert policies removed
-    assert.match(sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes criam pedidos"\s+ON\s+public\.orders/i);
-    assert.match(sql, /CREATE\s+POLICY\s+"Admin insere pedidos"\s+ON\s+public\.orders\s+FOR\s+INSERT\s+WITH\s+CHECK\s*\(\s*public\.is_admin\(\)\s*\)/i);
-    assert.match(sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes e admins inserem itens de pedidos"\s+ON\s+public\.order_items/i);
-    assert.match(sql, /CREATE\s+POLICY\s+"Admin insere itens"\s+ON\s+public\.order_items\s+FOR\s+INSERT\s+WITH\s+CHECK\s*\(\s*public\.is_admin\(\)\s*\)/i);
-    assert.match(sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes e admins registram stock_movements"\s+ON\s+public\.stock_movements/i);
+    // cart_items.variant_id + partial unique indexes + validation trigger in Fase 1
+    assert.match(sql, /ALTER\s+TABLE\s+public\.cart_items[\s\S]*?ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+variant_id\s+UUID\s+NULL/i);
+    assert.match(sql, /CREATE\s+UNIQUE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+cart_items_cart_product_null_variant_uidx\s+ON\s+public\.cart_items\s*\(\s*cart_id\s*,\s*product_id\s*\)\s+WHERE\s+variant_id\s+IS\s+NULL/i);
+    assert.match(sql, /CREATE\s+UNIQUE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+cart_items_cart_product_variant_uidx\s+ON\s+public\.cart_items\s*\(\s*cart_id\s*,\s*product_id\s*,\s*variant_id\s*\)\s+WHERE\s+variant_id\s+IS\s+NOT\s+NULL/i);
+    assert.match(sql, /CREATE\s+TRIGGER\s+cart_items_validate_variant_trg/i);
+
+    // Fase 1 MUST NOT drop client insert policies (compatibility with open legacy tabs)
+    assert.doesNotMatch(sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes criam pedidos"/i);
+    assert.doesNotMatch(sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes e admins inserem itens de pedidos"/i);
+
+    // Fase 2 performs restrictive RLS cutover & revokes legacy decrement_checkout_stock
+    assert.match(fase2Sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes criam pedidos"\s+ON\s+public\.orders/i);
+    assert.match(fase2Sql, /CREATE\s+POLICY\s+"Admin insere pedidos"\s+ON\s+public\.orders\s+FOR\s+INSERT\s+WITH\s+CHECK\s*\(\s*public\.is_admin\(\)\s*\)/i);
+    assert.match(fase2Sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes e admins inserem itens de pedidos"\s+ON\s+public\.order_items/i);
+    assert.match(fase2Sql, /CREATE\s+POLICY\s+"Admin insere itens"\s+ON\s+public\.order_items\s+FOR\s+INSERT\s+WITH\s+CHECK\s*\(\s*public\.is_admin\(\)\s*\)/i);
+    assert.match(fase2Sql, /DROP\s+POLICY\s+IF\s+EXISTS\s+"Clientes e admins registram stock_movements"\s+ON\s+public\.stock_movements/i);
+    assert.match(fase2Sql, /REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+FROM\s+PUBLIC\s*,\s*anon\s*,\s*authenticated/i);
+    assert.match(fase2Sql, /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+TO\s+service_role/i);
+
+    // Non-destructive rollbacks (never drop tables/columns/rows created after release)
+    const stripComments = (text) =>
+      text
+        .replace(/--.*$/gm, '')
+        .replace(/\/\*[\s\S]*?\*\//g, '');
+    const activeRb1 = stripComments(rb1Sql);
+    const activeRb2 = stripComments(rb2Sql);
+
+    assert.doesNotMatch(activeRb1, /\b(DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE|DELETE\s+FROM)\b/i);
+    assert.doesNotMatch(activeRb2, /\b(DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE|DELETE\s+FROM)\b/i);
+    assert.match(activeRb2, /CREATE\s+POLICY\s+"Clientes criam pedidos"/i);
+    assert.match(activeRb2, /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+TO\s+authenticated/i);
 
     // stripe_online restored in orders_payment_method_check
     assert.match(sql, /orders_payment_method_check[\s\S]*?'stripe_online'/i);

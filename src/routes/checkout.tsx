@@ -1389,7 +1389,7 @@ export function CheckoutPage() {
     if (isDirectPurchase && buyNowItem) {
       return [
         {
-          id: `buy-now-${buyNowItem.productId}`,
+          id: `buy-now-${buyNowItem.productId}-${buyNowItem.variantId ?? 'simple'}`,
           product_id: buyNowItem.productId,
           ...(buyNowItem.variantId !== undefined ? { variantId: buyNowItem.variantId } : {}),
           quantity: buyNowItem.quantity,
@@ -2199,9 +2199,25 @@ export function CheckoutPage() {
     return 0;
   }, [deliveryType, calculatedShipping.available, calculatedShipping.shipping_cost]);
 
+  const hasUnavailableCheckoutItems = useMemo(() => {
+    return checkoutItems.some(
+      (item) =>
+        Boolean(item.requiresVariantSelection) ||
+        !item.product.is_active ||
+        item.product.stock_quantity <= 0 ||
+        item.quantity > item.product.stock_quantity
+    );
+  }, [checkoutItems]);
+
   const subtotal = useMemo(() => {
     return checkoutItems.reduce((sum, item) => {
-      if (!item.product.is_active || item.product.stock_quantity <= 0) return sum;
+      if (
+        item.requiresVariantSelection ||
+        !item.product.is_active ||
+        item.product.stock_quantity <= 0
+      ) {
+        return sum;
+      }
       return sum + (item.product.price || 0) * item.quantity;
     }, 0);
   }, [checkoutItems]);
@@ -2346,6 +2362,11 @@ export function CheckoutPage() {
 
     if (checkoutItems.length === 0) {
       toast.error('Nenhum item selecionado para compra');
+      return;
+    }
+
+    if (hasUnavailableCheckoutItems) {
+      toast.error('Existem itens indisponíveis ou que exigem seleção de variação. Revise seu carrinho para continuar.');
       return;
     }
 
@@ -4467,6 +4488,11 @@ export function CheckoutPage() {
                       <p className="text-xs text-muted-foreground">
                         Qtd: {item.quantity} × {formatBRL(typeof item.selected_price === 'number' && item.selected_price > 0 ? item.selected_price : (item.product?.price || 0))}
                       </p>
+                      {item.requiresVariantSelection && (
+                        <p className="text-[11px] font-semibold text-destructive mt-0.5">
+                          Selecione uma variação na página do produto
+                        </p>
+                      )}
                     </div>
 
                     {/* Subtotal */}
@@ -4548,6 +4574,7 @@ export function CheckoutPage() {
                 disabled={
                   isSubmitting ||
                   loadingSettings ||
+                  hasUnavailableCheckoutItems ||
                   availablePaymentOptions.length === 0 ||
                   (!deliveryConfig.delivery_enabled && !deliveryConfig.pickup_enabled) ||
                   (deliveryType === 'delivery' && (
@@ -4592,6 +4619,12 @@ export function CheckoutPage() {
                   </>
                 )}
               </button>
+
+              {hasUnavailableCheckoutItems && (
+                <p className="text-xs text-destructive text-center font-medium">
+                  Existem itens indisponíveis ou sem variação selecionada no pedido. Volte ao carrinho para ajustá-los.
+                </p>
+              )}
 
               {availablePaymentOptions.length === 0 && (
                 <p className="text-xs text-destructive text-center font-medium">

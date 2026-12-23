@@ -201,6 +201,9 @@ function classifyRpcError(message: string): { code: string; status: number } {
   if (upper.includes('INVALID_INPUT')) {
     return { code: 'INVALID_INPUT', status: 400 };
   }
+  if (upper.includes('VARIANT_REQUIRED')) {
+    return { code: 'VARIANT_REQUIRED', status: 422 };
+  }
   if (
     upper.includes('INACTIVE_PRODUCT') ||
     upper.includes('PRODUCT_NOT_FOUND') ||
@@ -712,13 +715,6 @@ serve(async (req: Request) => {
 
     // 5. Verify DB product/variant prices, active flags, stock, and minimum payment amounts
     const productIds = Array.from(new Set(consolidatedItems.map((i) => i.product_id)));
-    const variantIds = Array.from(
-      new Set(
-        consolidatedItems
-          .map((i) => i.variant_id)
-          .filter((v): v is string => typeof v === 'string' && v.length > 0),
-      ),
-    );
 
     const { data: dbProducts, error: prodErr } = await supabaseAdmin
       .from('products')
@@ -735,6 +731,7 @@ serve(async (req: Request) => {
 
     const productMap = new Map(dbProducts.map((p) => [p.id, p]));
 
+    const productsWithActiveVariants = new Set<string>();
     const variantMap = new Map<
       string,
       {
@@ -747,11 +744,11 @@ serve(async (req: Request) => {
       }
     >();
 
-    if (variantIds.length > 0) {
+    if (productIds.length > 0) {
       const { data: dbVariants, error: varErr } = await supabaseAdmin
         .from('product_variants')
         .select('id, product_id, name, price, stock_quantity, is_active')
-        .in('id', variantIds);
+        .in('product_id', productIds);
 
       if (varErr || !dbVariants) {
         console.error('[CREATE-ORDER] Erro ao consultar variações:', varErr?.message);
@@ -763,6 +760,9 @@ serve(async (req: Request) => {
 
       for (const v of dbVariants) {
         variantMap.set(v.id, v);
+        if (v.is_active) {
+          productsWithActiveVariants.add(v.product_id);
+        }
       }
     }
 
@@ -817,6 +817,15 @@ serve(async (req: Request) => {
         }
         unitPrice = Number(variant.price);
       } else {
+        if (productsWithActiveVariants.has(item.product_id)) {
+          return jsonResponse(
+            {
+              code: 'VARIANT_REQUIRED',
+              error: `O produto "${prod.name}" possui variações obrigatórias. Selecione uma variação válida antes de finalizar a compra.`,
+            },
+            422,
+          );
+        }
         if (prod.stock_quantity < item.quantity) {
           return jsonResponse(
             {

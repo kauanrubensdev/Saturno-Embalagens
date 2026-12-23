@@ -19,10 +19,20 @@ export interface CartItemType {
   id: string;
   product_id: string;
   variantId?: string | undefined;
+  requiresVariantSelection?: boolean | undefined;
   quantity: number;
   product: CartProduct;
   selected_size?: string | undefined;
   selected_price?: number | undefined;
+}
+
+interface RawVariantRow {
+  id: string;
+  product_id: string;
+  name: string;
+  price: number | string;
+  stock_quantity: number;
+  is_active: boolean;
 }
 
 export interface Cart {
@@ -47,7 +57,11 @@ export interface CartContextValue {
   loading: boolean;
   error: string | null;
   hasUnavailableItems: boolean;
-  addToCart: (productId: string, quantity?: number) => Promise<{ success: boolean; error?: string }>;
+  addToCart: (
+    productId: string,
+    quantity?: number,
+    variantId?: string
+  ) => Promise<{ success: boolean; error?: string }>;
   updateQuantity: (itemId: string, quantity: number) => Promise<{ success: boolean; error?: string }>;
   removeItem: (itemId: string) => Promise<{ success: boolean; error?: string }>;
   clearCart: () => Promise<{ success: boolean; error?: string }>;
@@ -137,32 +151,46 @@ export function CartProvider({ children }: { children: ReactNode }) {
             ? variantId.trim()
             : undefined;
 
+        const { data: activeVariants, error: variantsFetchErr } = await supabase
+          .from('product_variants')
+          .select('id, name, price, stock_quantity, is_active')
+          .eq('product_id', productId)
+          .eq('is_active', true);
+
+        if (variantsFetchErr) {
+          throw new Error(variantsFetchErr.message);
+        }
+
+        const hasActiveVariants = Boolean(activeVariants && activeVariants.length > 0);
+
         let effectiveStock = product.stock_quantity;
-        let effectivePrice =
-          typeof selectedPrice === 'number' && selectedPrice > 0
-            ? selectedPrice
-            : Number(product.price);
-        let resolvedSizeLabel = selectedSize;
+        let effectivePrice = Number(product.price);
+        let resolvedSizeLabel: string | undefined;
 
-        if (normalizedVariantId) {
-          const { data: variant, error: varErr } = await supabase
-            .from('product_variants')
-            .select('id, name, price, stock_quantity, is_active')
-            .eq('id', normalizedVariantId)
-            .eq('product_id', productId)
-            .single();
+        if (hasActiveVariants) {
+          if (!normalizedVariantId) {
+            toast.error('Selecione uma variação válida para este produto.');
+            return { success: false, error: 'Variant required' };
+          }
 
-          if (varErr || !variant || !variant.is_active || variant.stock_quantity <= 0) {
+          const matchedVariant = activeVariants?.find((v) => v.id === normalizedVariantId);
+          if (!matchedVariant || !matchedVariant.is_active || matchedVariant.stock_quantity <= 0) {
             toast.error('Esta variação não está disponível no momento.');
             return { success: false, error: 'Esta variação não está disponível no momento.' };
           }
 
-          effectiveStock = variant.stock_quantity;
-          effectivePrice = Number(variant.price);
-          resolvedSizeLabel = variant.name || selectedSize;
-        } else if (effectiveStock <= 0) {
-          toast.error('Este produto não está disponível no momento.');
-          return { success: false, error: 'Este produto não está disponível no momento.' };
+          effectiveStock = matchedVariant.stock_quantity;
+          effectivePrice = Number(matchedVariant.price);
+          resolvedSizeLabel = matchedVariant.name || selectedSize;
+        } else {
+          if (normalizedVariantId) {
+            toast.error('A variação selecionada não é válida para este produto.');
+            return { success: false, error: 'Invalid variant' };
+          }
+          if (effectiveStock <= 0) {
+            toast.error('Este produto não está disponível no momento.');
+            return { success: false, error: 'Este produto não está disponível no momento.' };
+          }
         }
 
         if (quantity > effectiveStock) {
@@ -244,43 +272,112 @@ export function CartProvider({ children }: { children: ReactNode }) {
         cartId = newCart.id;
       }
 
-      // Get cart items with real-time product data
+      // Get cart items with real-time product and variant data
       const { data: items, error: itemsError } = await supabase
         .from('cart_items')
         .select(`
           id,
           product_id,
+          variant_id,
           quantity,
-          product:products(id, name, slug, price, image_url, stock_quantity, is_active)
+          product:products(id, name, slug, price, image_url, stock_quantity, is_active),
+          variant:product_variants(id, product_id, name, price, stock_quantity, is_active)
         `)
-        .eq('cart_id', cartId);
+        .eq('cart_id', cartId)
+        .order('created_at', { ascending: true });
 
       if (itemsError) throw new Error(itemsError.message);
+
+      const distinctProductIds = Array.from(
+        new Set((items || []).map((row) => row.product_id))
+      );
+      const productsWithActiveVariants = new Set<string>();
+
+      if (distinctProductIds.length > 0) {
+        const { data: activeVariantRows, error: activeVarErr } = await supabase
+          .from('product_variants')
+          .select('product_id')
+          .in('product_id', distinctProductIds)
+          .eq('is_active', true);
+
+        if (activeVarErr) throw new Error(activeVarErr.message);
+
+        for (const row of activeVariantRows || []) {
+          productsWithActiveVariants.add(row.product_id);
+        }
+      }
 
       let adjustedAny = false;
       const validItems: CartItemType[] = [];
 
       for (const item of items || []) {
-        if (!item.product) continue;
-        const prod = item.product as CartProduct;
+        const rawProduct = Array.isArray(item.product) ? item.product[0] : item.product;
+        if (!rawProduct) continue;
+        const prod = rawProduct as CartProduct;
+
+        const rawVariantCandidate = Array.isArray(item.variant)
+          ? item.variant[0]
+          : item.variant;
+        const variantRow = (rawVariantCandidate || null) as RawVariantRow | null;
 
         let itemQty = item.quantity;
-        // If product has stock > 0 but quantity exceeds current stock, adjust down to max available
-        if (prod.stock_quantity > 0 && itemQty > prod.stock_quantity) {
-          itemQty = prod.stock_quantity;
+        let effectivePrice = Number(prod.price);
+        let effectiveStock = Number(prod.stock_quantity);
+        let effectiveActive = Boolean(prod.is_active);
+        let selectedSize: string | undefined;
+        let requiresVariantSelection = false;
+
+        if (item.variant_id) {
+          if (variantRow && variantRow.product_id === item.product_id) {
+            effectivePrice = Number(variantRow.price);
+            effectiveStock = Number(variantRow.stock_quantity);
+            effectiveActive = Boolean(prod.is_active && variantRow.is_active);
+            selectedSize = variantRow.name;
+          } else {
+            effectiveStock = 0;
+            effectiveActive = false;
+          }
+
+          if (effectiveActive && effectiveStock > 0 && itemQty > effectiveStock) {
+            itemQty = effectiveStock;
+            adjustedAny = true;
+            await supabase
+              .from('cart_items')
+              .update({ quantity: itemQty })
+              .eq('id', item.id);
+          }
+        } else if (productsWithActiveVariants.has(item.product_id)) {
+          // Legacy cart row without variant_id for a product that now requires variant selection
+          requiresVariantSelection = true;
+          effectiveActive = false;
+          effectiveStock = 0;
+        } else if (effectiveActive && effectiveStock > 0 && itemQty > effectiveStock) {
+          itemQty = effectiveStock;
           adjustedAny = true;
-          // Update in database
           await supabase
             .from('cart_items')
             .update({ quantity: itemQty })
             .eq('id', item.id);
         }
 
+        const effectiveProduct: CartProduct = {
+          ...prod,
+          price: effectivePrice,
+          stock_quantity: effectiveStock,
+          is_active: effectiveActive,
+          ...(selectedSize !== undefined ? { selected_size: selectedSize } : {}),
+          selected_price: effectivePrice,
+        };
+
         validItems.push({
           id: item.id,
           product_id: item.product_id,
+          ...(item.variant_id ? { variantId: item.variant_id } : {}),
+          ...(requiresVariantSelection ? { requiresVariantSelection: true } : {}),
           quantity: itemQty,
-          product: prod,
+          ...(selectedSize !== undefined ? { selected_size: selectedSize } : {}),
+          selected_price: effectivePrice,
+          product: effectiveProduct,
         });
       }
 
@@ -305,11 +402,23 @@ export function CartProvider({ children }: { children: ReactNode }) {
     fetchCart();
   }, [fetchCart]);
 
-  const addToCart = async (productId: string, quantity: number = 1) => {
+  const addToCart = async (productId: string, quantity: number = 1, variantId?: string) => {
     if (!user) {
       toast.error('Faça login para adicionar itens ao carrinho');
       return { success: false, error: 'Not authenticated' };
     }
+
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      toast.error('Quantidade inválida.');
+      return { success: false, error: 'Invalid quantity' };
+    }
+
+    const rawVariantId = typeof variantId === 'string' ? variantId.trim() : '';
+    if (rawVariantId && !UUID_REGEX.test(rawVariantId)) {
+      toast.error('Variação selecionada inválida.');
+      return { success: false, error: 'Invalid variant' };
+    }
+    const normalizedVariantId = rawVariantId || null;
 
     try {
       // Check product exists and is active
@@ -320,33 +429,99 @@ export function CartProvider({ children }: { children: ReactNode }) {
         .eq('is_active', true)
         .single();
 
-      if (productError || !product || product.stock_quantity <= 0) {
+      if (productError || !product) {
         toast.error('Produto não disponível no momento');
         return { success: false, error: 'Product not available' };
       }
 
-      let currentCart = cart;
-      let cartId = currentCart?.id;
+      // Check active variants for this product
+      const { data: activeVariants, error: variantsError } = await supabase
+        .from('product_variants')
+        .select('id, name, price, stock_quantity, is_active')
+        .eq('product_id', productId)
+        .eq('is_active', true);
 
-      if (!cartId) {
-        const { data: newCart, error: createError } = await supabase
-          .from('cart')
-          .insert({ user_id: user.id })
-          .select('id')
-          .single();
-
-        if (createError) throw new Error(createError.message);
-        cartId = newCart.id;
+      if (variantsError) {
+        throw new Error(variantsError.message);
       }
 
-      // Check existing item in cart
-      const existingItem = currentCart?.items.find((item) => item.product_id === productId);
+      const hasActiveVariants = Boolean(activeVariants && activeVariants.length > 0);
+      let availableStock = product.stock_quantity;
+      let selectedVariantName: string | undefined;
+
+      if (hasActiveVariants) {
+        if (!normalizedVariantId) {
+          toast.error('Selecione uma variação válida antes de adicionar ao carrinho.');
+          return { success: false, error: 'Variant required' };
+        }
+
+        const matchedVariant = activeVariants?.find((v) => v.id === normalizedVariantId);
+        if (!matchedVariant || !matchedVariant.is_active) {
+          toast.error('A variação selecionada não está disponível.');
+          return { success: false, error: 'Variant not available' };
+        }
+        if (matchedVariant.stock_quantity <= 0) {
+          toast.error('Esta variação está esgotada no momento.');
+          return { success: false, error: 'Variant out of stock' };
+        }
+
+        availableStock = matchedVariant.stock_quantity;
+        selectedVariantName = matchedVariant.name;
+      } else {
+        if (normalizedVariantId) {
+          toast.error('A variação selecionada não pertence a este produto.');
+          return { success: false, error: 'Invalid variant' };
+        }
+        if (availableStock <= 0) {
+          toast.error('Produto não disponível no momento');
+          return { success: false, error: 'Product not available' };
+        }
+      }
+
+      let cartId = cart?.id;
+
+      if (!cartId) {
+        const { data: fetchedCart, error: fetchCartErr } = await supabase
+          .from('cart')
+          .select('id')
+          .eq('user_id', user.id)
+          .maybeSingle();
+
+        if (fetchCartErr) throw new Error(fetchCartErr.message);
+
+        if (fetchedCart?.id) {
+          cartId = fetchedCart.id;
+        } else {
+          const { data: newCart, error: createError } = await supabase
+            .from('cart')
+            .insert({ user_id: user.id })
+            .select('id')
+            .single();
+
+          if (createError) throw new Error(createError.message);
+          cartId = newCart.id;
+        }
+      }
+
+      // Check existing item in cart by composite key (cart_id, product_id, variant_id)
+      const baseExistingQuery = supabase
+        .from('cart_items')
+        .select('id, quantity')
+        .eq('cart_id', cartId)
+        .eq('product_id', productId);
+
+      const { data: existingItem, error: existingErr } = normalizedVariantId
+        ? await baseExistingQuery.eq('variant_id', normalizedVariantId).maybeSingle()
+        : await baseExistingQuery.is('variant_id', null).maybeSingle();
+
+      if (existingErr) throw new Error(existingErr.message);
+
       const currentQty = existingItem?.quantity || 0;
       const newQty = currentQty + quantity;
 
-      // Validate stock
-      if (newQty > product.stock_quantity) {
-        toast.error(`Quantidade máxima disponível: ${product.stock_quantity}`);
+      // Validate stock against selected variation or simple product
+      if (newQty > availableStock) {
+        toast.error(`Quantidade máxima disponível: ${availableStock}`);
         return { success: false, error: 'Insufficient stock' };
       }
 
@@ -363,14 +538,18 @@ export function CartProvider({ children }: { children: ReactNode }) {
           .insert({
             cart_id: cartId,
             product_id: productId,
-            quantity: quantity,
+            variant_id: normalizedVariantId,
+            quantity,
           });
 
         if (insertError) throw new Error(insertError.message);
       }
 
       await fetchCart();
-      toast.success(`${product.name} adicionado ao carrinho`);
+      const label = selectedVariantName
+        ? `${product.name} (${selectedVariantName})`
+        : product.name;
+      toast.success(`${label} adicionado ao carrinho`);
       return { success: true };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Erro ao adicionar item';
@@ -387,6 +566,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
     if (quantity <= 0) {
       return removeItem(itemId);
+    }
+
+    if (item.requiresVariantSelection) {
+      toast.error('Selecione uma variação na página do produto.');
+      return { success: false, error: 'Variant required' };
     }
 
     if (quantity > item.product.stock_quantity) {
@@ -455,15 +639,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const getSubtotal = () => {
     if (!cart) return 0;
     return cart.items.reduce((sum, item) => {
-      // Only count valid active items
-      if (!item.product.is_active || item.product.stock_quantity <= 0) return sum;
+      // Only count valid active items with selected variation (when applicable)
+      if (item.requiresVariantSelection || !item.product.is_active || item.product.stock_quantity <= 0) {
+        return sum;
+      }
       const price = item.product?.price || 0;
       return sum + price * item.quantity;
     }, 0);
   };
 
   const hasUnavailableItems = cart?.items.some(
-    (item) => !item.product.is_active || item.product.stock_quantity <= 0 || item.quantity > item.product.stock_quantity
+    (item) =>
+      Boolean(item.requiresVariantSelection) ||
+      !item.product.is_active ||
+      item.product.stock_quantity <= 0 ||
+      item.quantity > item.product.stock_quantity
   ) || false;
 
   return (
