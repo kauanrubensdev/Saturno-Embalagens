@@ -2,6 +2,7 @@
 
 export type EmailType =
   | 'order_created'
+  | 'order_confirmed'
   | 'payment_approved'
   | 'preparing'
   | 'ready_for_pickup'
@@ -11,6 +12,7 @@ export type EmailType =
 
 export const VALID_EMAIL_TYPES: readonly EmailType[] = [
   'order_created',
+  'order_confirmed',
   'payment_approved',
   'preparing',
   'ready_for_pickup',
@@ -21,6 +23,18 @@ export const VALID_EMAIL_TYPES: readonly EmailType[] = [
 
 export function isValidEmailType(val: unknown): val is EmailType {
   return typeof val === 'string' && (VALID_EMAIL_TYPES as readonly string[]).includes(val);
+}
+
+// A fila é assíncrona. Antes do envio, descarte etapas que já passaram.
+export function matchesOrderStage(type: EmailType, status: string, delivery: string): boolean {
+  switch (type) {
+    case 'order_created': return status !== 'cancelled';
+    case 'payment_approved': return status !== 'cancelled';
+    case 'order_confirmed': return status === 'confirmed';
+    case 'ready_for_pickup': return status === 'shipped' && delivery === 'pickup';
+    case 'shipped': return status === 'shipped' && delivery === 'delivery';
+    default: return type === status;
+  }
 }
 
 export type EmailQueueStatus =

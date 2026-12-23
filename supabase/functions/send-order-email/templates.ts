@@ -1,5 +1,5 @@
 // supabase/functions/send-order-email/templates.ts
-import { RenderTemplateParams, RenderedEmail, EmailType } from './types.ts';
+import type { RenderTemplateParams, RenderedEmail, EmailType } from './types.ts';
 
 function formatBRL(value: number): string {
   const num = typeof value === 'number' && !isNaN(value) ? value : 0;
@@ -44,6 +44,15 @@ function getTypeConfig(emailType: EmailType, shortId: string): TypeConfig {
         title: 'Recebemos o seu pedido!',
         subtitle: `Obrigado por comprar na Saturno Embalagens. Seu pedido <strong>#${shortId}</strong> foi registrado com sucesso.`,
         subjectPrefix: `Pedido #${shortId} recebido com sucesso`,
+      };
+    case 'order_confirmed':
+      return {
+        badgeText: 'Pedido confirmado',
+        badgeBg: '#22C55E',
+        badgeColor: '#001621',
+        title: 'Confirmamos seu pedido!',
+        subtitle: `Nossa equipe confirmou o pedido <strong>#${shortId}</strong>. Vamos avisar quando a preparação começar.`,
+        subjectPrefix: `Pedido #${shortId} confirmado`,
       };
     case 'payment_approved':
       return {

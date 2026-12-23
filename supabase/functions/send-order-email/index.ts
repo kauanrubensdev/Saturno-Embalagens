@@ -7,6 +7,7 @@ import {
   EmailType,
   VALID_EMAIL_TYPES,
   isValidEmailType,
+  matchesOrderStage,
   OrderEmailQueueRecord,
   OrderRecord,
   OrderItemRecord,
@@ -748,10 +749,10 @@ serve(async (req: Request) => {
         continue;
       }
 
-      if (claimed.email_type === 'order_created' &&
-          (order.status === 'cancelled' || Date.parse(order.created_at) <= Date.now() - 86400000)) {
+      if (!matchesOrderStage(claimed.email_type, order.status, order.delivery_type) ||
+          (claimed.email_type === 'order_created' && Date.parse(order.created_at) <= Date.now() - 86400000)) {
         await updateWithLeaseGuard(supabaseAdmin, claimed.id, workerLeaseToken, claimUpdatedAt, {
-          status: 'skipped', error_message: 'Confirmação suprimida: pedido cancelado ou com mais de 24 horas.',
+          status: 'skipped', error_message: 'Aviso suprimido por mudança de etapa ou confirmação de criação expirada.',
         });
         results.push({ queue_id: claimed.id, order_id: claimed.order_id, email_type: claimed.email_type,
           recipient_email: '', status: 'skipped' });
