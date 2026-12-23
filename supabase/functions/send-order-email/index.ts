@@ -225,7 +225,42 @@ serve(async (req: Request) => {
     const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
 
     // 2. Autenticação e Autorização
-    const authCheck = await authorizeCaller(req, supabaseAdmin, supabaseServiceKey);
+    // A scheduled request can only process the queue. Its body cannot override the
+    // recipient, request a preview or select a different operation.
+    const dispatch = req.headers.get('Authorization')?.match(/^Bearer email-dispatch:([a-f0-9-]{36})$/i);
+    if (dispatch) {
+      const ticket = dispatch[1];
+      if (!ticket || !UUID_REGEX.test(ticket)) return new Response(null, { status: 403 });
+      const { data: scope, error } = await supabaseAdmin.rpc('consume_order_email_dispatch', { p_ticket: ticket });
+      if (error) return Response.json({ error: 'Dispatch unavailable' }, { status: 503 });
+      if (typeof scope !== 'string') return new Response(null, { status: 403 });
+      if (!cleanResendKey || Deno.env.get('MOCK_RESEND') === 'true') {
+        return Response.json({ error: 'Email provider unavailable' }, { status: 503 });
+      }
+      if (scope !== 'queue') {
+        // The database resolves the address exclusively for a verified admin test.
+        if (!isValidEmail(scope)) return new Response(null, { status: 403 });
+        const response = await fetch(RESEND_API_URL, {
+          method: 'POST',
+          signal: AbortSignal.timeout(10000),
+          headers: {
+            Authorization: 'Bearer ' + cleanResendKey,
+            'Content-Type': 'application/json',
+            'Idempotency-Key': 'saturno-mail-check-' + ticket,
+          },
+          body: JSON.stringify({
+            from: DEFAULT_SENDER, to: [scope], reply_to: DEFAULT_REPLY_TO,
+            subject: '[TESTE] Saturno Embalagens - envio de e-mail',
+            html: '<p>Este é um teste técnico de envio da Saturno Embalagens.</p><p>Nenhum pedido foi criado ou reaberto. Não há cobrança nem entrega.</p>',
+          }),
+        });
+        const result = await response.json().catch(() => ({}));
+        return Response.json({ accepted: response.ok, provider_status: response.status,
+          code: response.ok ? undefined : result?.name }, { status: response.ok ? 200 : 502 });
+      }
+    }
+    const authCheck = dispatch ? { authorized: true, reason: '' }
+      : await authorizeCaller(req, supabaseAdmin, supabaseServiceKey);
     if (!authCheck.authorized) {
       console.warn('[SEND-ORDER-EMAIL] Chamada não autorizada:', authCheck.reason);
       return new Response(
@@ -236,7 +271,7 @@ serve(async (req: Request) => {
 
     // 3. Leitura e validação estrita do corpo da requisição (SEM req.json().catch)
     let rawBody: unknown = {};
-    const rawText = await req.text();
+    const rawText = dispatch ? '{}' : await req.text();
 
     if (rawText && rawText.trim().length > 0) {
       try {
@@ -713,6 +748,16 @@ serve(async (req: Request) => {
         continue;
       }
 
+      if (claimed.email_type === 'order_created' &&
+          (order.status === 'cancelled' || Date.parse(order.created_at) <= Date.now() - 86400000)) {
+        await updateWithLeaseGuard(supabaseAdmin, claimed.id, workerLeaseToken, claimUpdatedAt, {
+          status: 'skipped', error_message: 'Confirmação suprimida: pedido cancelado ou com mais de 24 horas.',
+        });
+        results.push({ queue_id: claimed.id, order_id: claimed.order_id, email_type: claimed.email_type,
+          recipient_email: '', status: 'skipped' });
+        continue;
+      }
+
       // 7.5. Consulta dos Itens com verificação explícita de erro
       const { data: items, error: itemsError } = await supabaseAdmin
         .from('order_items')
@@ -1025,7 +1070,7 @@ serve(async (req: Request) => {
       JSON.stringify({
         success: true,
         processed: results.length,
-        results,
+        results: dispatch ? results.map(item => ({ status: item.status })) : results,
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
