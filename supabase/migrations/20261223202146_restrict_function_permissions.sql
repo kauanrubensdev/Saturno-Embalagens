@@ -1,7 +1,3 @@
--- Manual hardening proposal for the audited production schema.
--- Test in staging with admin, customer, signup, cart and Stripe webhook flows first.
--- Keep this outside automatic migrations until those checks pass.
-BEGIN;
 SET LOCAL lock_timeout = '3s';
 
 -- Only the server-side webhook confirms a Stripe payment.
@@ -38,4 +34,36 @@ ALTER FUNCTION public.cart_touch_on_item_change() SET search_path = pg_catalog, 
 ALTER FUNCTION public.is_owner(uuid) SET search_path = pg_catalog, public, pg_temp;
 ALTER FUNCTION public.get_order_user(uuid) SET search_path = pg_catalog, public, pg_temp;
 ALTER FUNCTION public.get_cart_user(uuid) SET search_path = pg_catalog, public, pg_temp;
-COMMIT;
+
+-- Abort the migration if inherited privileges leave the intended restrictions ineffective.
+DO $$
+DECLARE
+  fn regprocedure;
+BEGIN
+  FOREACH fn IN ARRAY ARRAY[
+    'public.confirm_stripe_payment(uuid,text,text)'::regprocedure,
+    'public.handle_new_user()'::regprocedure,
+    'public.handle_new_user_v2()'::regprocedure,
+    'public.prevent_admin_self_promotion()'::regprocedure
+  ] LOOP
+    IF has_function_privilege('anon',fn,'EXECUTE') OR has_function_privilege('authenticated',fn,'EXECUTE') THEN
+      RAISE EXCEPTION 'Unexpected client execution right on %', fn;
+    END IF;
+  END LOOP;
+  IF NOT has_function_privilege('service_role','public.confirm_stripe_payment(uuid,text,text)','EXECUTE') THEN
+    RAISE EXCEPTION 'Missing webhook permission';
+  END IF;
+  FOREACH fn IN ARRAY ARRAY[
+    'public.admin_update_order_status(uuid,text)'::regprocedure,
+    'public.admin_update_payment_status(uuid,text)'::regprocedure,
+    'public.customer_change_pending_payment_method(uuid,text)'::regprocedure
+  ] LOOP
+    IF has_function_privilege('anon',fn,'EXECUTE')
+       OR NOT has_function_privilege('authenticated',fn,'EXECUTE')
+       OR NOT has_function_privilege('service_role',fn,'EXECUTE') THEN
+      RAISE EXCEPTION 'Unexpected permissions on %', fn;
+    END IF;
+  END LOOP;
+  PERFORM public.get_cart_user(NULL::uuid), public.get_order_user(NULL::uuid), public.is_owner(NULL::uuid);
+END;
+$$;
