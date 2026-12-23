@@ -50,11 +50,15 @@ export interface ProductSizeVariant {
   stock_quantity?: number;
 }
 
+const FALLBACK_DEFAULT_SIZE: ProductSizeVariant = { id: '20cm', label: '20cm', price: 20 };
+
 export const DEFAULT_PRODUCT_SIZES: ProductSizeVariant[] = [
-  { id: '20cm', label: '20cm', price: 20 },
+  FALLBACK_DEFAULT_SIZE,
   { id: '25cm', label: '25cm', price: 25 },
   { id: '30cm', label: '30cm', price: 30 },
 ];
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const Route = createFileRoute('/product/$productSlug')({
   component: ProductDetailPage,
@@ -69,7 +73,7 @@ function ProductDetailPage() {
   const [loading, setLoading] = useState(true);
   const [errorType, setErrorType] = useState<'not_found' | 'error' | null>(null);
   const [quantity, setQuantity] = useState(1);
-  const [selectedSize, setSelectedSize] = useState<ProductSizeVariant>(DEFAULT_PRODUCT_SIZES[0]);
+  const [selectedSize, setSelectedSize] = useState<ProductSizeVariant>(FALLBACK_DEFAULT_SIZE);
   const [addingToCart, setAddingToCart] = useState(false);
   const [buyingNow, setBuyingNow] = useState(false);
 
@@ -174,7 +178,7 @@ function ProductDetailPage() {
         variantsList = DEFAULT_PRODUCT_SIZES;
       }
 
-      setSelectedSize(variantsList[0]);
+      setSelectedSize(variantsList[0] ?? FALLBACK_DEFAULT_SIZE);
     } catch (err) {
       console.error('[PRODUCT-DETAIL] Error:', err);
       setErrorType('error');
@@ -254,12 +258,20 @@ function ProductDetailPage() {
 
     setBuyingNow(true);
     try {
+      const hasDbVariant = Boolean(
+        selectedSize?.id &&
+          UUID_REGEX.test(selectedSize.id) &&
+          product.product_variants?.some((v) => v.id === selectedSize.id)
+      );
+      const resolvedVariantId = hasDbVariant ? selectedSize.id : undefined;
+
       const result = await startBuyNow(
         product.id,
         quantity,
         { ...product, price: unitPrice },
         selectedSize?.label,
-        unitPrice
+        unitPrice,
+        resolvedVariantId
       );
       if (!result.success) {
         return;

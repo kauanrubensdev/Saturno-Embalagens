@@ -4,6 +4,8 @@ import {
   PrintReceiptItem,
   formatCurrencyBRL,
   formatDateTimeBRL,
+  formatDistanceKmBRL,
+  getDeliveryModalityLabel,
   getPaymentMethodFriendlyName,
   getPaymentStatusFriendlyName,
   getOrderStatusFriendlyName,
@@ -39,8 +41,15 @@ export function OrderReceiptPrint({ order, className = '', isPrintOnly = false }
 
   const customerPhone = order.customer_phone || order.profile?.phone || null;
   const items = order.items || order.order_items || [];
-  const shippingCost = typeof order.shipping_cost === 'number' ? order.shipping_cost : 0;
+  const shippingCost =
+    typeof order.shipping_cost === 'number'
+      ? order.shipping_cost
+      : Number(order.shipping_cost ?? 0) || 0;
   const isPickup = order.delivery_type === 'pickup' || isPos;
+  const formattedDistance = !isPickup
+    ? formatDistanceKmBRL(order.shipping_distance_km, order.shipping_distance_meters)
+    : null;
+  const modalityLabel = getDeliveryModalityLabel(order.delivery_type, order.origin);
 
   return (
     <div
@@ -129,9 +138,15 @@ export function OrderReceiptPrint({ order, className = '', isPrintOnly = false }
           <span>Subtotal:</span>
           <span>{formatCurrencyBRL(order.subtotal)}</span>
         </div>
+        {formattedDistance && (
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span>Distância (rota):</span>
+            <span>{formattedDistance}</span>
+          </div>
+        )}
         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
           <span>Frete:</span>
-          <span>{shippingCost > 0 ? formatCurrencyBRL(shippingCost) : 'R$ 0,00'}</span>
+          <span>{shippingCost > 0 ? formatCurrencyBRL(shippingCost) : isPickup ? 'Grátis (R$ 0,00)' : 'R$ 0,00'}</span>
         </div>
         <div style={{ borderTop: '1px solid #000000', marginTop: '4px', paddingTop: '4px', display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: '12px' }}>
           <span>TOTAL:</span>
@@ -160,7 +175,7 @@ export function OrderReceiptPrint({ order, className = '', isPrintOnly = false }
         <div style={{ marginTop: '5px', paddingTop: '4px', borderTop: '1px dotted #888888' }}>
           {isPickup ? (
             <div>
-              <strong>Tipo:</strong> Retirada no estabelecimento
+              <strong>Modalidade:</strong> {modalityLabel}
               {order.pickup_address && (
                 <div style={{ fontSize: '9.5px', color: '#444444' }}>
                   {order.pickup_address}
@@ -169,6 +184,10 @@ export function OrderReceiptPrint({ order, className = '', isPrintOnly = false }
             </div>
           ) : order.shipping_address ? (
             <div>
+              <div>
+                <strong>Modalidade:</strong> {modalityLabel}
+                {formattedDistance ? ` (${formattedDistance})` : ''}
+              </div>
               <strong>Entrega em:</strong>
               <div style={{ fontSize: '9.5px', color: '#444444' }}>
                 {order.shipping_address.street}, nº {order.shipping_address.number}
@@ -181,7 +200,8 @@ export function OrderReceiptPrint({ order, className = '', isPrintOnly = false }
             </div>
           ) : (
             <div>
-              <strong>Tipo:</strong> Entrega no endereço cadastrado
+              <strong>Modalidade:</strong> {modalityLabel}
+              {formattedDistance ? ` (${formattedDistance})` : ''}
             </div>
           )}
         </div>

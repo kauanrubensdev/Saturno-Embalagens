@@ -197,6 +197,8 @@ export type Database = {
           product_price: number
           quantity: number
           total_price: number
+          variant_id: string | null
+          variant_name: string | null
         }
         Insert: {
           id?: string
@@ -206,6 +208,8 @@ export type Database = {
           product_price: number
           quantity: number
           total_price: number
+          variant_id?: string | null
+          variant_name?: string | null
         }
         Update: {
           id?: string
@@ -215,6 +219,8 @@ export type Database = {
           product_price?: number
           quantity?: number
           total_price?: number
+          variant_id?: string | null
+          variant_name?: string | null
         }
         Relationships: [
           {
@@ -229,6 +235,13 @@ export type Database = {
             columns: ["product_id"]
             isOneToOne: false
             referencedRelation: "products"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "order_items_variant_id_fkey"
+            columns: ["variant_id"]
+            isOneToOne: false
+            referencedRelation: "product_variants"
             referencedColumns: ["id"]
           },
         ]
@@ -291,6 +304,10 @@ export type Database = {
       }
       orders: {
         Row: {
+          abacate_pix_br_code: string | null
+          abacate_pix_expires_at: string | null
+          abacate_pix_id: string | null
+          abacate_pix_qr_code: string | null
           created_at: string
           customer_email: string | null
           customer_name: string | null
@@ -298,6 +315,8 @@ export type Database = {
           customer_phone: string | null
           delivery_type: string
           id: string
+          idempotency_key: string | null
+          idempotency_payload_hash: string | null
           origin: string
           payment_method: string | null
           payment_status: string
@@ -307,6 +326,11 @@ export type Database = {
           pix_qr_code_url: string | null
           shipping_address_id: string | null
           shipping_cost: number
+          shipping_distance_km: number | null
+          shipping_distance_meters: number | null
+          shipping_price_per_km: number | null
+          shipping_provider: string | null
+          shipping_quote_id: string | null
           status: string
           stripe_payment_intent_id: string | null
           subtotal: number
@@ -315,6 +339,10 @@ export type Database = {
           user_id: string | null
         }
         Insert: {
+          abacate_pix_br_code?: string | null
+          abacate_pix_expires_at?: string | null
+          abacate_pix_id?: string | null
+          abacate_pix_qr_code?: string | null
           created_at?: string
           customer_email?: string | null
           customer_name?: string | null
@@ -322,6 +350,8 @@ export type Database = {
           customer_phone?: string | null
           delivery_type?: string
           id?: string
+          idempotency_key?: string | null
+          idempotency_payload_hash?: string | null
           origin?: string
           payment_method?: string | null
           payment_status?: string
@@ -331,6 +361,11 @@ export type Database = {
           pix_qr_code_url?: string | null
           shipping_address_id?: string | null
           shipping_cost?: number
+          shipping_distance_km?: number | null
+          shipping_distance_meters?: number | null
+          shipping_price_per_km?: number | null
+          shipping_provider?: string | null
+          shipping_quote_id?: string | null
           status?: string
           stripe_payment_intent_id?: string | null
           subtotal: number
@@ -339,6 +374,10 @@ export type Database = {
           user_id?: string | null
         }
         Update: {
+          abacate_pix_br_code?: string | null
+          abacate_pix_expires_at?: string | null
+          abacate_pix_id?: string | null
+          abacate_pix_qr_code?: string | null
           created_at?: string
           customer_email?: string | null
           customer_name?: string | null
@@ -346,6 +385,8 @@ export type Database = {
           customer_phone?: string | null
           delivery_type?: string
           id?: string
+          idempotency_key?: string | null
+          idempotency_payload_hash?: string | null
           origin?: string
           payment_method?: string | null
           payment_status?: string
@@ -355,6 +396,11 @@ export type Database = {
           pix_qr_code_url?: string | null
           shipping_address_id?: string | null
           shipping_cost?: number
+          shipping_distance_km?: number | null
+          shipping_distance_meters?: number | null
+          shipping_price_per_km?: number | null
+          shipping_provider?: string | null
+          shipping_quote_id?: string | null
           status?: string
           stripe_payment_intent_id?: string | null
           subtotal?: number
@@ -368,6 +414,13 @@ export type Database = {
             columns: ["shipping_address_id"]
             isOneToOne: false
             referencedRelation: "addresses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "orders_shipping_quote_id_fkey"
+            columns: ["shipping_quote_id"]
+            isOneToOne: false
+            referencedRelation: "shipping_quotes"
             referencedColumns: ["id"]
           },
           {
@@ -571,6 +624,79 @@ export type Database = {
         }
         Relationships: []
       }
+      shipping_quotes: {
+        Row: {
+          address_fingerprint: string
+          address_id: string
+          consumed_at: string | null
+          created_at: string
+          distance_km: number
+          distance_meters: number
+          expires_at: string
+          id: string
+          order_id: string | null
+          origin_fingerprint: string
+          price_per_km: number
+          provider: string
+          shipping_cost: number
+          user_id: string
+        }
+        Insert: {
+          address_fingerprint: string
+          address_id: string
+          consumed_at?: string | null
+          created_at?: string
+          distance_km: number
+          distance_meters: number
+          expires_at: string
+          id?: string
+          order_id?: string | null
+          origin_fingerprint: string
+          price_per_km: number
+          provider: string
+          shipping_cost: number
+          user_id: string
+        }
+        Update: {
+          address_fingerprint?: string
+          address_id?: string
+          consumed_at?: string | null
+          created_at?: string
+          distance_km?: number
+          distance_meters?: number
+          expires_at?: string
+          id?: string
+          order_id?: string | null
+          origin_fingerprint?: string
+          price_per_km?: number
+          provider?: string
+          shipping_cost?: number
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "shipping_quotes_address_id_fkey"
+            columns: ["address_id"]
+            isOneToOne: false
+            referencedRelation: "addresses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "shipping_quotes_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "shipping_quotes_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       shipping_zones: {
         Row: {
           created_at: string
@@ -629,6 +755,7 @@ export type Database = {
           quantity: number
           reason: string | null
           reference: string | null
+          variant_id: string | null
         }
         Insert: {
           created_at?: string
@@ -639,6 +766,7 @@ export type Database = {
           quantity: number
           reason?: string | null
           reference?: string | null
+          variant_id?: string | null
         }
         Update: {
           created_at?: string
@@ -649,6 +777,7 @@ export type Database = {
           quantity?: number
           reason?: string | null
           reference?: string | null
+          variant_id?: string | null
         }
         Relationships: [
           {
@@ -663,6 +792,13 @@ export type Database = {
             columns: ["product_id"]
             isOneToOne: false
             referencedRelation: "products"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "stock_movements_variant_id_fkey"
+            columns: ["variant_id"]
+            isOneToOne: false
+            referencedRelation: "product_variants"
             referencedColumns: ["id"]
           },
         ]
@@ -683,6 +819,10 @@ export type Database = {
         }
         Returns: Json
       }
+      admin_enqueue_order_created: {
+        Args: { p_order_id: string }
+        Returns: Json
+      }
       admin_update_order_status: {
         Args: { p_new_status: string; p_order_id: string }
         Returns: Json
@@ -695,12 +835,41 @@ export type Database = {
         Args: { p_address_id: string }
         Returns: Json
       }
+      cleanup_expired_shipping_quotes: {
+        Args: { p_batch_limit?: number }
+        Returns: number
+      }
       confirm_stripe_payment: {
         Args: { p_event_id: string; p_order_id: string; p_payment_intent_id: string }
         Returns: Json
       }
+      create_ecommerce_order_atomic: {
+        Args: {
+          p_customer_email: string | null
+          p_customer_name: string | null
+          p_customer_note: string | null
+          p_customer_phone: string | null
+          p_delivery_type: string
+          p_expected_address_fingerprint: string | null
+          p_expected_origin_fingerprint: string | null
+          p_expected_price_per_km: number | null
+          p_idempotency_key: string
+          p_items: Json
+          p_payload_hash: string
+          p_payment_method: string
+          p_pickup_address: string | null
+          p_shipping_address_id: string | null
+          p_shipping_quote_id: string | null
+          p_user_id: string
+        }
+        Returns: Json
+      }
       customer_change_pending_payment_method: {
         Args: { p_order_id: string; p_payment_method: string }
+        Returns: Json
+      }
+      customer_enqueue_order_created: {
+        Args: { p_order_id: string }
         Returns: Json
       }
       decrement_checkout_stock: {
@@ -709,6 +878,10 @@ export type Database = {
       }
       get_cart_user: { Args: { cart_uuid: string }; Returns: string }
       get_order_user: { Args: { order_uuid: string }; Returns: string }
+      internal_enqueue_order_created: {
+        Args: { p_enqueued_by?: string; p_order_id: string }
+        Returns: Json
+      }
       is_admin: { Args: never; Returns: boolean }
       is_owner: { Args: { target_user_id: string }; Returns: boolean }
     }

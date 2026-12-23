@@ -6,6 +6,8 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { Header } from '@/components/customer/Header';
 import { Footer } from '@/components/customer/Footer';
+import { formatDistanceKmBRL } from '@/lib/printReceipt';
+import type { RootRouteContext } from '@/routes/__root';
 import {
   User,
   ShoppingBag,
@@ -37,13 +39,21 @@ import {
   RefreshCw,
 } from 'lucide-react';
 
+function getAuthFromRouteContext(context: unknown): RootRouteContext['auth'] | undefined {
+  if (typeof context === 'object' && context !== null && 'auth' in context) {
+    return (context as { auth?: RootRouteContext['auth'] }).auth;
+  }
+  return undefined;
+}
+
 export const Route = createFileRoute('/account')({
   beforeLoad: async ({ context }) => {
+    const auth = getAuthFromRouteContext(context);
     // Aguarda autenticação estar pronta — não trata loading como "não logado"
-    if (!context.auth?.authReady) {
+    if (!auth?.authReady) {
       return;
     }
-    if (!context.auth?.user) {
+    if (!auth.user) {
       throw redirect({ to: '/login' });
     }
   },
@@ -97,6 +107,10 @@ interface CustomerOrder {
   delivery_type: string;
   subtotal: number;
   shipping_cost: number;
+  shipping_distance_meters?: number | null;
+  shipping_distance_km?: number | null;
+  shipping_price_per_km?: number | null;
+  shipping_provider?: string | null;
   total: number;
   pickup_address: string | null;
   customer_note: string | null;
@@ -144,8 +158,15 @@ const PAYMENT_METHOD_LABELS: Record<string, string> = {
   cash_on_delivery: 'Pagamento na entrega',
 };
 
+const DEFAULT_PAYMENT_STATUS_CFG = {
+  label: 'Pendente',
+  bg: 'rgba(251,191,36,0.12)',
+  text: '#d97706',
+  border: 'rgba(251,191,36,0.3)',
+};
+
 const PAYMENT_STATUS_CONFIGS: Record<string, { label: string; bg: string; text: string; border: string }> = {
-  pending:   { label: 'Pendente',    bg: 'rgba(251,191,36,0.12)', text: '#d97706', border: 'rgba(251,191,36,0.3)' },
+  pending:   DEFAULT_PAYMENT_STATUS_CFG,
   paid:      { label: 'Pago',        bg: 'rgba(22,163,74,0.12)',  text: '#16a34a', border: 'rgba(22,163,74,0.3)'  },
   failed:    { label: 'Falhou',      bg: 'rgba(220,38,38,0.12)',  text: '#dc2626', border: 'rgba(220,38,38,0.3)'  },
   cancelled: { label: 'Cancelado',   bg: 'rgba(107,114,128,0.12)', text: '#6b7280', border: 'rgba(107,114,128,0.3)' },
@@ -498,7 +519,7 @@ function AccountPage() {
 
       if (error) throw error;
       setAddresses((data as CustomerAddress[]) || []);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[ACCOUNT-ADDRESSES] Erro ao carregar endereços:', err);
       setLoadError('Não foi possível carregar as informações da sua conta.');
     } finally {
@@ -525,6 +546,7 @@ function AccountPage() {
         .select(`
           id, user_id, status, payment_status, payment_method,
           subtotal, shipping_cost, total, delivery_type,
+          shipping_distance_meters, shipping_distance_km, shipping_price_per_km, shipping_provider,
           pickup_address, customer_note, created_at, updated_at,
           abacate_pix_id, abacate_pix_br_code, abacate_pix_qr_code, abacate_pix_expires_at,
           pix_copy_paste, pix_qr_code_url, pix_expires_at,
@@ -540,7 +562,7 @@ function AccountPage() {
 
       if (error) throw error;
       setOrders((data as unknown as CustomerOrder[]) || []);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[ACCOUNT-ORDERS] Erro ao carregar pedidos:', err);
       setLoadError('Não foi possível carregar o histórico de pedidos.');
     } finally {
@@ -720,9 +742,10 @@ function AccountPage() {
 
     setSavingProfile(true);
     try {
+      const trimmedPhone = phone.trim();
       const result = await updateProfile({
         name: name.trim(),
-        phone: phone.trim() || undefined,
+        phone: trimmedPhone,
       });
 
       if (result.error) {
@@ -732,9 +755,9 @@ function AccountPage() {
         await refreshProfile();
         setIsEditingProfile(false);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[ACCOUNT-UPDATE-ERROR]', err);
-      toast.error(err?.message || 'Erro ao atualizar os dados.');
+      toast.error(err instanceof Error ? err.message : 'Erro ao atualizar os dados.');
     } finally {
       setSavingProfile(false);
     }
@@ -873,9 +896,9 @@ function AccountPage() {
       }
 
       handleCancelAddressForm();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[ACCOUNT-ADDRESS-SAVE] Erro:', err);
-      toast.error(err?.message || 'Erro ao salvar o endereço.');
+      toast.error(err instanceof Error ? err.message : 'Erro ao salvar o endereço.');
     } finally {
       setSavingAddress(false);
     }
@@ -909,7 +932,7 @@ function AccountPage() {
         }));
         return list.sort((a, b) => (b.is_default ? 1 : a.is_default ? -1 : 0));
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[ACCOUNT-ADDRESS-SET-DEFAULT] Erro:', err);
       toast.error('Erro ao definir endereço como padrão.');
     } finally {
@@ -934,7 +957,7 @@ function AccountPage() {
 
       toast.success('Endereço excluído com sucesso!');
       setAddresses((prev) => prev.filter((a) => a.id !== address.id));
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[ACCOUNT-ADDRESS-DELETE] Erro:', err);
       toast.error('Erro ao excluir endereço.');
     } finally {
@@ -961,7 +984,7 @@ function AccountPage() {
       await logout();
       toast.success('Você saiu da sua conta.');
       navigate({ to: '/login' });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[LOGOUT-ERROR]', err);
       toast.error('Erro ao sair da conta.');
     }
@@ -1818,7 +1841,11 @@ function AccountPage() {
                           border: 'var(--border)',
                         };
                       const paymentCfg =
-                        PAYMENT_STATUS_CONFIGS[ord.payment_status] || PAYMENT_STATUS_CONFIGS.pending;
+                        PAYMENT_STATUS_CONFIGS[ord.payment_status] ?? DEFAULT_PAYMENT_STATUS_CFG;
+                      const distanceLabel =
+                        ord.delivery_type === 'delivery'
+                          ? formatDistanceKmBRL(ord.shipping_distance_km, ord.shipping_distance_meters)
+                          : null;
                       const PaymentIcon = getPaymentIcon(ord.payment_method);
                       const isExpanded = expandedOrderId === ord.id;
                       const isPixPending =
@@ -1881,8 +1908,16 @@ function AccountPage() {
                                   ) : (
                                     <Building2 className="w-3.5 h-3.5 text-primary" />
                                   )}
-                                  {ord.delivery_type === 'delivery' ? 'Entrega' : 'Retirada'}
+                                  {ord.delivery_type === 'delivery'
+                                    ? `Entrega${distanceLabel ? ` (${distanceLabel})` : ''}`
+                                    : 'Retirada'}
                                 </span>
+                                {ord.delivery_type === 'delivery' && ord.shipping_cost > 0 && (
+                                  <>
+                                    <span>•</span>
+                                    <span>Frete: {formatCurrency(ord.shipping_cost)}</span>
+                                  </>
+                                )}
                                 <span>•</span>
                                 <span className="flex items-center gap-1">
                                   <PaymentIcon className="w-3.5 h-3.5 text-primary" />
@@ -2057,8 +2092,19 @@ function AccountPage() {
                                     ) : (
                                       <Building2 className="w-3.5 h-3.5 text-primary" />
                                     )}
-                                    {ord.delivery_type === 'delivery' ? 'Endereço de Entrega' : 'Local de Retirada'}
+                                    {ord.delivery_type === 'delivery' ? 'Entrega no Endereço' : 'Retirada no Local'}
                                   </span>
+
+                                  {ord.delivery_type === 'delivery' && distanceLabel && (
+                                    <div className="pt-0.5">
+                                      <span
+                                        className="inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded-full"
+                                        style={{ backgroundColor: 'rgba(59,130,246,0.12)', color: 'var(--primary)' }}
+                                      >
+                                        Distância (rota): {distanceLabel}
+                                      </span>
+                                    </div>
+                                  )}
 
                                   {ord.delivery_type === 'delivery' && ord.shipping_address ? (
                                     <p className="text-xs text-muted-foreground leading-relaxed pt-1">
@@ -2089,9 +2135,17 @@ function AccountPage() {
                                         {formatCurrency(ord.subtotal)}
                                       </span>
                                     </div>
+                                    {distanceLabel && (
+                                      <div className="flex justify-between">
+                                        <span>Distância (rota):</span>
+                                        <span className="font-medium" style={{ color: 'var(--foreground)' }}>
+                                          {distanceLabel}
+                                        </span>
+                                      </div>
+                                    )}
                                     <div className="flex justify-between">
                                       <span>Frete:</span>
-                                      <span className="text-success font-medium">
+                                      <span className={ord.shipping_cost > 0 ? 'font-medium' : 'text-success font-medium'} style={ord.shipping_cost > 0 ? { color: 'var(--foreground)' } : undefined}>
                                         {ord.shipping_cost > 0 ? formatCurrency(ord.shipping_cost) : 'Grátis'}
                                       </span>
                                     </div>

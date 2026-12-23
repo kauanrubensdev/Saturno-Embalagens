@@ -39,13 +39,30 @@ import {
   Printer,
   Receipt,
 } from 'lucide-react';
-import { printReceipt, printOrderA4 } from '@/lib/printReceipt';
+import { printReceipt, printOrderA4, formatDistanceKmBRL } from '@/lib/printReceipt';
+import type { RootRouteContext } from '@/routes/__root';
+
+function getAuthFromRouteContext(context: unknown): RootRouteContext['auth'] | undefined {
+  if (typeof context === 'object' && context !== null && 'auth' in context) {
+    return (context as { auth?: RootRouteContext['auth'] }).auth;
+  }
+  return undefined;
+}
 
 // ─── Domain types ────────────────────────────────────────────────────────────
 
 type OrderStatus = 'pending' | 'confirmed' | 'preparing' | 'shipped' | 'delivered' | 'cancelled';
 type PaymentStatus = 'pending' | 'paid' | 'failed' | 'cancelled' | 'refunded';
-type PaymentMethod = 'pix' | 'abacate_pix' | 'credit_card' | 'cash_on_delivery' | null;
+type PaymentMethod =
+  | 'pix'
+  | 'abacate_pix'
+  | 'credit_card'
+  | 'stripe_online'
+  | 'cash_on_delivery'
+  | 'cash'
+  | 'pix_pos'
+  | 'debit_card'
+  | null;
 type DeliveryType = 'delivery' | 'pickup';
 
 interface OrderItem {
@@ -85,6 +102,10 @@ interface Order {
   payment_method: PaymentMethod;
   subtotal: number;
   shipping_cost: number;
+  shipping_distance_meters: number | null;
+  shipping_distance_km: number | null;
+  shipping_price_per_km: number | null;
+  shipping_provider: string | null;
   total: number;
   delivery_type: DeliveryType;
   shipping_address_id: string | null;
@@ -96,7 +117,7 @@ interface Order {
   // joined
   profile?: CustomerProfile | null;
   shipping_address?: Address | null;
-  order_items?: OrderItem[];
+  order_items?: OrderItem[] | undefined;
 }
 
 // ─── Status definitions ───────────────────────────────────────────────────────
@@ -110,12 +131,53 @@ interface StatusConfig {
   border: string;
 }
 
+const PENDING_STATUS_CONFIG: StatusConfig = {
+  value: 'pending',
+  label: 'Pendente',
+  icon: Clock,
+  bg: 'rgba(251,191,36,0.12)',
+  text: '#d97706',
+  border: 'rgba(251,191,36,0.3)',
+};
+const CONFIRMED_STATUS_CONFIG: StatusConfig = {
+  value: 'confirmed',
+  label: 'Confirmado',
+  icon: CheckCircle2,
+  bg: 'rgba(59,130,246,0.12)',
+  text: '#2563eb',
+  border: 'rgba(59,130,246,0.3)',
+};
+const PREPARING_STATUS_CONFIG: StatusConfig = {
+  value: 'preparing',
+  label: 'Em preparação',
+  icon: Package,
+  bg: 'rgba(139,92,246,0.12)',
+  text: '#7c3aed',
+  border: 'rgba(139,92,246,0.3)',
+};
+const SHIPPED_STATUS_CONFIG: StatusConfig = {
+  value: 'shipped',
+  label: 'Enviado',
+  icon: Truck,
+  bg: 'rgba(234,88,12,0.12)',
+  text: '#ea580c',
+  border: 'rgba(234,88,12,0.3)',
+};
+const DELIVERED_STATUS_CONFIG: StatusConfig = {
+  value: 'delivered',
+  label: 'Entregue',
+  icon: Check,
+  bg: 'rgba(22,163,74,0.12)',
+  text: '#16a34a',
+  border: 'rgba(22,163,74,0.3)',
+};
+
 const NORMAL_STATUS_FLOW: StatusConfig[] = [
-  { value: 'pending',   label: 'Pendente',       icon: Clock,        bg: 'rgba(251,191,36,0.12)', text: '#d97706', border: 'rgba(251,191,36,0.3)' },
-  { value: 'confirmed', label: 'Confirmado',     icon: CheckCircle2, bg: 'rgba(59,130,246,0.12)', text: '#2563eb', border: 'rgba(59,130,246,0.3)' },
-  { value: 'preparing', label: 'Em preparação',  icon: Package,      bg: 'rgba(139,92,246,0.12)', text: '#7c3aed', border: 'rgba(139,92,246,0.3)' },
-  { value: 'shipped',   label: 'Enviado',        icon: Truck,        bg: 'rgba(234,88,12,0.12)',  text: '#ea580c', border: 'rgba(234,88,12,0.3)'  },
-  { value: 'delivered', label: 'Entregue',       icon: Check,        bg: 'rgba(22,163,74,0.12)',  text: '#16a34a', border: 'rgba(22,163,74,0.3)'  },
+  PENDING_STATUS_CONFIG,
+  CONFIRMED_STATUS_CONFIG,
+  PREPARING_STATUS_CONFIG,
+  SHIPPED_STATUS_CONFIG,
+  DELIVERED_STATUS_CONFIG,
 ];
 
 const CANCELLED_STATUS_CONFIG: StatusConfig = {
@@ -128,11 +190,11 @@ const CANCELLED_STATUS_CONFIG: StatusConfig = {
 };
 
 const ALL_STATUS_CONFIGS: Record<OrderStatus, StatusConfig> = {
-  pending: NORMAL_STATUS_FLOW[0],
-  confirmed: NORMAL_STATUS_FLOW[1],
-  preparing: NORMAL_STATUS_FLOW[2],
-  shipped: NORMAL_STATUS_FLOW[3],
-  delivered: NORMAL_STATUS_FLOW[4],
+  pending: PENDING_STATUS_CONFIG,
+  confirmed: CONFIRMED_STATUS_CONFIG,
+  preparing: PREPARING_STATUS_CONFIG,
+  shipped: SHIPPED_STATUS_CONFIG,
+  delivered: DELIVERED_STATUS_CONFIG,
   cancelled: CANCELLED_STATUS_CONFIG,
 };
 
@@ -157,8 +219,26 @@ const PAYMENT_METHOD_LABELS: Record<string, string> = {
   pix: 'PIX',
   abacate_pix: 'PIX (AbacatePay)',
   credit_card: 'Cartão de Crédito',
+  stripe_online: 'Pagamento Online (Stripe)',
   cash_on_delivery: 'Pagamento na entrega',
+  cash: 'Dinheiro (PDV)',
+  pix_pos: 'PIX (Balcão)',
+  debit_card: 'Cartão de Débito (PDV)',
 };
+
+function getShippingProviderLabel(provider: string | null | undefined): string | null {
+  if (!provider) return null;
+  switch (provider) {
+    case 'tomtom':
+      return 'TomTom';
+    case 'geoapify':
+      return 'Geoapify';
+    case 'pickup':
+      return 'Retirada';
+    default:
+      return provider;
+  }
+}
 
 const PAYMENT_STATUS_CONFIGS: Record<PaymentStatus, { label: string; bg: string; text: string; border: string }> = {
   pending:   { label: 'Pendente',    bg: 'rgba(251,191,36,0.12)', text: '#d97706', border: 'rgba(251,191,36,0.3)' },
@@ -209,9 +289,10 @@ function getPaymentIcon(method: PaymentMethod) {
 
 export const Route = createFileRoute('/admin/orders')({
   beforeLoad: async ({ context }) => {
-    if (!context.auth?.authReady) return;
-    if (!context.auth?.user) throw redirect({ to: '/login' });
-    if (!context.auth?.profile || context.auth.profile.role !== 'admin') {
+    const auth = getAuthFromRouteContext(context);
+    if (!auth?.authReady) return;
+    if (!auth.user) throw redirect({ to: '/login' });
+    if (!auth.profile || auth.profile.role !== 'admin') {
       throw redirect({ to: '/' });
     }
   },
@@ -308,6 +389,7 @@ function AdminOrdersPage() {
         .select(`
           id, user_id, status, payment_status, payment_method,
           subtotal, shipping_cost, total,
+          shipping_distance_meters, shipping_distance_km, shipping_price_per_km, shipping_provider,
           delivery_type, shipping_address_id, pickup_address,
           customer_note, created_at, updated_at,
           origin, customer_name, customer_phone,
@@ -321,10 +403,16 @@ function AdminOrdersPage() {
 
       if (fetchError) throw fetchError;
       setOrders((data as unknown as Order[]) || []);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[ADMIN-ORDERS] fetchOrders error:', err);
-      const errMsg = err?.message || err?.details || err?.hint || 'Erro desconhecido ao carregar pedidos.';
-      setError(`Erro do Supabase: ${errMsg} (Code: ${err?.code})`);
+      const errObj = typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : {};
+      const errMsg =
+        (typeof errObj['message'] === 'string' && errObj['message']) ||
+        (typeof errObj['details'] === 'string' && errObj['details']) ||
+        (typeof errObj['hint'] === 'string' && errObj['hint']) ||
+        'Erro desconhecido ao carregar pedidos.';
+      const errCode = typeof errObj['code'] === 'string' ? errObj['code'] : 'UNKNOWN';
+      setError(`Erro do Supabase: ${errMsg} (Code: ${errCode})`);
     } finally {
       setLoading(false);
       setIsRefreshing(false);
@@ -455,9 +543,9 @@ function AdminOrdersPage() {
         setIsCancelModalOpen(false);
         setOrderToCancel(null);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[ADMIN-ORDERS] handleStatusUpdate error:', err);
-      toast.error(err.message || 'Erro ao atualizar status do pedido.');
+      toast.error(err instanceof Error ? err.message : 'Erro ao atualizar status do pedido.');
     } finally {
       setUpdatingOrderId(null);
     }
@@ -494,9 +582,9 @@ function AdminOrdersPage() {
       if (selectedOrder?.id === orderId) {
         setSelectedOrder((prev) => (prev ? { ...prev, payment_status: newPaymentStatus } : prev));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[ADMIN-ORDERS] handlePaymentStatusUpdate error:', err);
-      toast.error(err.message || 'Erro ao atualizar status de pagamento.');
+      toast.error(err instanceof Error ? err.message : 'Erro ao atualizar status de pagamento.');
     } finally {
       setUpdatingPaymentOrderId(null);
     }
@@ -511,7 +599,7 @@ function AdminOrdersPage() {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) throw new Error('Usuário não autenticado.');
 
-      const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/simulate-abacate-payment`, {
+      const response = await fetch(`${import.meta.env['VITE_SUPABASE_URL']}/functions/v1/simulate-abacate-payment`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -528,9 +616,9 @@ function AdminOrdersPage() {
 
       toast.success(data.message || 'Simulação aceita. Aguarde a confirmação automática pelo webhook.');
       fetchOrders(true);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[ADMIN-ORDERS] handleSimulatePix error:', err);
-      toast.error(err.message || 'Falha ao simular pagamento.');
+      toast.error(err instanceof Error ? err.message : 'Falha ao simular pagamento.');
     } finally {
       setSimulatingPixId(null);
     }
@@ -952,13 +1040,26 @@ function AdminOrdersPage() {
 
                         {/* Modalidade */}
                         <td className="px-4 py-3.5">
-                          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                            {order.delivery_type === 'delivery' ? (
-                              <Truck className="w-3.5 h-3.5 text-primary" />
-                            ) : (
-                              <Package className="w-3.5 h-3.5 text-primary" />
-                            )}
-                            <span>{DELIVERY_TYPE_LABELS[order.delivery_type]}</span>
+                          <div className="space-y-0.5">
+                            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                              {order.delivery_type === 'delivery' ? (
+                                <Truck className="w-3.5 h-3.5 text-primary" />
+                              ) : (
+                                <Package className="w-3.5 h-3.5 text-primary" />
+                              )}
+                              <span>{DELIVERY_TYPE_LABELS[order.delivery_type] ?? order.delivery_type}</span>
+                            </div>
+                            {order.delivery_type === 'delivery' && (() => {
+                              const distLabel = formatDistanceKmBRL(order.shipping_distance_km, order.shipping_distance_meters);
+                              return (
+                                <div className="text-[11px] text-muted-foreground">
+                                  {distLabel ? <span>{distLabel} · </span> : null}
+                                  <span>
+                                    {order.shipping_cost > 0 ? formatCurrency(order.shipping_cost) : 'Frete R$ 0,00'}
+                                  </span>
+                                </div>
+                              );
+                            })()}
                           </div>
                         </td>
 
@@ -1179,8 +1280,17 @@ function AdminOrdersPage() {
                           ) : (
                             <Package className="w-3 h-3 text-primary" />
                           )}
-                          {DELIVERY_TYPE_LABELS[order.delivery_type]}
+                          {DELIVERY_TYPE_LABELS[order.delivery_type] ?? order.delivery_type}
                         </span>
+                        {order.delivery_type === 'delivery' && (() => {
+                          const distLabel = formatDistanceKmBRL(order.shipping_distance_km, order.shipping_distance_meters);
+                          return (
+                            <span className="block text-[10px] text-muted-foreground">
+                              {distLabel ? `${distLabel} · ` : ''}
+                              {order.shipping_cost > 0 ? `Frete ${formatCurrency(order.shipping_cost)}` : 'Frete R$ 0,00'}
+                            </span>
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -1766,15 +1876,44 @@ function AdminOrdersPage() {
                     borderColor: 'var(--border)',
                   }}
                 >
-                  <div className="flex items-center gap-2">
-                    {selectedOrder.delivery_type === 'delivery' ? (
-                      <Truck className="w-4 h-4 text-primary" />
-                    ) : (
-                      <Package className="w-4 h-4 text-primary" />
-                    )}
-                    <span className="font-bold" style={{ color: 'var(--foreground)' }}>
-                      {DELIVERY_TYPE_LABELS[selectedOrder.delivery_type]}
-                    </span>
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      {selectedOrder.delivery_type === 'delivery' ? (
+                        <Truck className="w-4 h-4 text-primary" />
+                      ) : (
+                        <Package className="w-4 h-4 text-primary" />
+                      )}
+                      <span className="font-bold" style={{ color: 'var(--foreground)' }}>
+                        {DELIVERY_TYPE_LABELS[selectedOrder.delivery_type] ?? selectedOrder.delivery_type}
+                      </span>
+                    </div>
+                    {selectedOrder.delivery_type === 'delivery' && (() => {
+                      const distLabel = formatDistanceKmBRL(selectedOrder.shipping_distance_km, selectedOrder.shipping_distance_meters);
+                      const providerLabel = getShippingProviderLabel(selectedOrder.shipping_provider);
+                      if (!distLabel && selectedOrder.shipping_price_per_km == null && !providerLabel) return null;
+                      return (
+                        <div className="flex items-center gap-2 flex-wrap text-[11px]">
+                          {distLabel && (
+                            <span
+                              className="px-2 py-0.5 rounded-full font-semibold"
+                              style={{ backgroundColor: 'rgba(59,130,246,0.12)', color: 'var(--primary)' }}
+                            >
+                              Distância (rota): {distLabel}
+                            </span>
+                          )}
+                          {selectedOrder.shipping_price_per_km != null && (
+                            <span className="text-muted-foreground">
+                              Tarifa: {formatCurrency(Number(selectedOrder.shipping_price_per_km))}/km
+                            </span>
+                          )}
+                          {providerLabel && (
+                            <span className="text-muted-foreground">
+                              ({providerLabel})
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {selectedOrder.delivery_type === 'delivery' && selectedOrder.shipping_address ? (
@@ -1854,9 +1993,18 @@ function AdminOrdersPage() {
                   <span>Subtotal:</span>
                   <span>{formatCurrency(selectedOrder.subtotal)}</span>
                 </div>
+                {selectedOrder.delivery_type === 'delivery' && (() => {
+                  const distLabel = formatDistanceKmBRL(selectedOrder.shipping_distance_km, selectedOrder.shipping_distance_meters);
+                  return distLabel ? (
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Distância por rota:</span>
+                      <span className="font-medium" style={{ color: 'var(--foreground)' }}>{distLabel}</span>
+                    </div>
+                  ) : null;
+                })()}
                 <div className="flex justify-between text-muted-foreground">
                   <span>Frete:</span>
-                  <span className="text-success font-medium">
+                  <span className={selectedOrder.shipping_cost > 0 ? 'font-medium' : 'text-success font-medium'} style={selectedOrder.shipping_cost > 0 ? { color: 'var(--foreground)' } : undefined}>
                     {selectedOrder.shipping_cost > 0 ? formatCurrency(selectedOrder.shipping_cost) : 'Grátis'}
                   </span>
                 </div>

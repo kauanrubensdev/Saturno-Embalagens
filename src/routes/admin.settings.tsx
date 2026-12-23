@@ -1,15 +1,15 @@
 import { createFileRoute, redirect } from '@tanstack/react-router';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import type { Json } from '@/integrations/supabase/types';
+import type { RootRouteContext } from '@/routes/__root';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { useAuth } from '@/hooks/useAuth';
 import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Skeleton } from '@/components/ui/skeleton';
 import {
   Dialog,
   DialogContent,
@@ -37,26 +37,32 @@ import {
   Banknote,
   QrCode,
   ShieldCheck,
-  Plus,
-  Pencil,
-  Trash2,
   Navigation,
   Loader2,
-  AlertTriangle,
-  Sliders,
   Smartphone,
   FileText,
+  ExternalLink,
+  RotateCcw,
+  Info,
 } from 'lucide-react';
+
+function getAuthFromRouteContext(context: unknown): RootRouteContext['auth'] | undefined {
+  if (typeof context === 'object' && context !== null && 'auth' in context) {
+    return (context as { auth?: RootRouteContext['auth'] }).auth;
+  }
+  return undefined;
+}
 
 export const Route = createFileRoute('/admin/settings')({
   beforeLoad: async ({ context }) => {
-    if (!context.auth?.authReady) {
+    const auth = getAuthFromRouteContext(context);
+    if (!auth?.authReady) {
       return;
     }
-    if (!context.auth?.user) {
+    if (!auth.user) {
       throw redirect({ to: '/login' });
     }
-    if (!context.auth?.profile || context.auth.profile.role !== 'admin') {
+    if (!auth.profile || auth.profile.role !== 'admin') {
       throw redirect({ to: '/' });
     }
   },
@@ -74,8 +80,23 @@ interface StoreInfoSettings {
 interface DeliverySettings {
   delivery_enabled: boolean;
   pickup_enabled: boolean;
+  pricing_mode: 'per_km';
+  price_per_km: number;
   shipping_cost: number;
   pickup_address: string;
+  origin_address: string;
+  origin_lat: number;
+  origin_lng: number;
+  coords_source: 'manual';
+}
+
+interface PickupAddressMeta {
+  street: string;
+  number: string;
+  neighborhood: string;
+  city: string;
+  state: string;
+  zip_code: string;
 }
 
 interface PaymentSettings {
@@ -93,50 +114,42 @@ interface OrdersStockSettings {
   stock_control: boolean;
 }
 
-interface ShippingZone {
-  id: string;
-  name: string;
-  region_label?: string | null;
-  zip_start?: string | null;
-  zip_end?: string | null;
-  estimated_days_min?: number | null;
-  estimated_days_max?: number | null;
-  min_distance_km: number;
-  max_distance_km: number | null;
-  price: number;
-  is_active: boolean;
-  created_at?: string;
-  updated_at?: string;
-}
+const DEFAULT_PRICE_PER_KM = 1.70;
+const OFFICIAL_ORIGIN_ADDRESS =
+  'Rua Urupema, 150 - São Cosme de Baixo, Santa Luzia - MG, CEP 33130-140';
+const OFFICIAL_ORIGIN_LAT = -19.780838;
+const OFFICIAL_ORIGIN_LNG = -43.936634;
+const LEGACY_WRONG_ORIGIN_LAT = -19.7595;
+const LEGACY_WRONG_ORIGIN_LNG = -43.8514;
 
-interface ShippingZoneFormData {
-  id?: string;
-  name: string;
-  region_label: string;
-  zip_start: string;
-  zip_end: string;
-  estimated_days_min: number;
-  estimated_days_max: number;
-  min_distance_km: number;
-  max_distance_km: number | null;
-  has_no_max: boolean;
-  price: number;
-  is_active: boolean;
-}
+const DEFAULT_PICKUP_META: PickupAddressMeta = {
+  street: 'Rua Urupema',
+  number: '150',
+  neighborhood: 'São Cosme de Baixo',
+  city: 'Santa Luzia',
+  state: 'MG',
+  zip_code: '33130-140',
+};
 
 const DEFAULT_STORE_INFO: StoreInfoSettings = {
   name: 'Saturno Embalagens',
   description: 'Embalagens para delivery com qualidade e praticidade.',
   phone: '',
   email: '',
-  address: 'R. Urupema, nº 150 - São Cosme de Baixo, Santa Luzia - MG, 33130-140',
+  address: OFFICIAL_ORIGIN_ADDRESS,
 };
 
 const DEFAULT_DELIVERY: DeliverySettings = {
   delivery_enabled: true,
   pickup_enabled: true,
+  pricing_mode: 'per_km',
+  price_per_km: DEFAULT_PRICE_PER_KM,
   shipping_cost: 0,
-  pickup_address: 'R. Urupema, nº 150 - São Cosme de Baixo, Santa Luzia - MG, 33130-140',
+  pickup_address: OFFICIAL_ORIGIN_ADDRESS,
+  origin_address: OFFICIAL_ORIGIN_ADDRESS,
+  origin_lat: OFFICIAL_ORIGIN_LAT,
+  origin_lng: OFFICIAL_ORIGIN_LNG,
+  coords_source: 'manual',
 };
 
 const DEFAULT_PAYMENTS: PaymentSettings = {
@@ -154,19 +167,62 @@ const DEFAULT_ORDERS_STOCK: OrdersStockSettings = {
   stock_control: true,
 };
 
-const INITIAL_ZONE_FORM: ShippingZoneFormData = {
-  name: '',
-  region_label: '',
-  zip_start: '',
-  zip_end: '',
-  estimated_days_min: 1,
-  estimated_days_max: 3,
-  min_distance_km: 0,
-  max_distance_km: 10,
-  has_no_max: false,
-  price: 0,
-  is_active: true,
-};
+const PREVIEW_DISTANCES_KM = [1, 5, 10, 20] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseLocaleNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().replace(',', '.');
+    if (!normalized) return null;
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function isLegacyWrongCoordinates(lat: number, lng: number): boolean {
+  return (
+    Math.abs(lat - LEGACY_WRONG_ORIGIN_LAT) < 0.0005 &&
+    Math.abs(lng - LEGACY_WRONG_ORIGIN_LNG) < 0.0005
+  );
+}
+
+function isValidCoordinateRange(lat: number, lng: number): boolean {
+  return Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+}
+
+function calculateShippingCentsHalfUp(distanceKm: number, pricePerKm: number): number {
+  const meters = Math.round(distanceKm * 1000);
+  const pricePerKmCents = Math.round(pricePerKm * 100);
+  const cents = Math.floor((meters * pricePerKmCents + 500) / 1000);
+  return cents / 100;
+}
+
+function formatBRL(value: number): string {
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
+}
+
+function formatPickupFromObject(obj: Record<string, unknown>): string | null {
+  const formatted = typeof obj['formatted'] === 'string' ? obj['formatted'].trim() : '';
+  if (formatted) return formatted;
+  const street = typeof obj['street'] === 'string' ? obj['street'].trim() : '';
+  if (!street) return null;
+  const number = typeof obj['number'] === 'string' ? obj['number'].trim() : '';
+  const neighborhood = typeof obj['neighborhood'] === 'string' ? obj['neighborhood'].trim() : '';
+  const city = typeof obj['city'] === 'string' ? obj['city'].trim() : '';
+  const state = typeof obj['state'] === 'string' ? obj['state'].trim() : '';
+  const zipCode = typeof obj['zip_code'] === 'string' ? obj['zip_code'].trim() : '';
+  const mainPart = number ? `${street}, ${number}` : street;
+  const areaPart = neighborhood ? `${mainPart} - ${neighborhood}` : mainPart;
+  const cityPart = city ? `${areaPart}, ${city}${state ? ` - ${state}` : ''}` : areaPart;
+  return zipCode ? `${cityPart}, CEP ${zipCode}` : cityPart;
+}
 
 // ============================================================
 // AdminSwitch — Switch refinado e acessível
@@ -209,20 +265,12 @@ function AdminSettingsPage() {
 
   const [storeInfo, setStoreInfo] = useState<StoreInfoSettings>(DEFAULT_STORE_INFO);
   const [delivery, setDelivery] = useState<DeliverySettings>(DEFAULT_DELIVERY);
+  const [pickupMeta, setPickupMeta] = useState<PickupAddressMeta>(DEFAULT_PICKUP_META);
+  const [pricePerKmInput, setPricePerKmInput] = useState<string>(DEFAULT_PRICE_PER_KM.toFixed(2));
+  const [originLatInput, setOriginLatInput] = useState<string>(String(OFFICIAL_ORIGIN_LAT));
+  const [originLngInput, setOriginLngInput] = useState<string>(String(OFFICIAL_ORIGIN_LNG));
   const [payments, setPayments] = useState<PaymentSettings>(DEFAULT_PAYMENTS);
   const [ordersStock, setOrdersStock] = useState<OrdersStockSettings>(DEFAULT_ORDERS_STOCK);
-
-  // Shipping Zones state
-  const [shippingZones, setShippingZones] = useState<ShippingZone[]>([]);
-  const [loadingZones, setLoadingZones] = useState(false);
-  const [isZoneModalOpen, setIsZoneModalOpen] = useState(false);
-  const [zoneForm, setZoneForm] = useState<ShippingZoneFormData>(INITIAL_ZONE_FORM);
-  const [savingZone, setSavingZone] = useState(false);
-  const [deletingZoneId, setDeletingZoneId] = useState<string | null>(null);
-
-  // Delete Zone Confirmation Dialog
-  const [zoneToDelete, setZoneToDelete] = useState<ShippingZone | null>(null);
-  const [isDeleteZoneOpen, setIsDeleteZoneOpen] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [savingSection, setSavingSection] = useState<string | null>(null);
@@ -235,91 +283,206 @@ function AdminSettingsPage() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
-  // ── Fetch Settings and Shipping Zones ─────────────────────────────────────
+  // ── Fetch Settings ────────────────────────────────────────────────────────
   const fetchSettings = useCallback(async () => {
     try {
       setLoading(true);
       setFetchError(null);
 
-      const [settingsRes, zonesRes] = await Promise.all([
-        supabase.from('settings').select('*'),
-        supabase.from('shipping_zones').select('*').order('min_distance_km', { ascending: true }),
-      ]);
-
+      const settingsRes = await supabase.from('settings').select('*');
       if (settingsRes.error) throw settingsRes.error;
-      if (zonesRes.error) {
-        console.warn('[ADMIN-SETTINGS] shipping_zones fetch error:', zonesRes.error.message);
-      } else {
-        setShippingZones((zonesRes.data as ShippingZone[]) || []);
-      }
 
       if (settingsRes.data && settingsRes.data.length > 0) {
-        const settingsMap = new Map<string, any>();
+        const settingsMap = new Map<string, unknown>();
         settingsRes.data.forEach((row) => {
           settingsMap.set(row.key, row.value);
         });
 
-        // 1. Store info
-        const savedStoreInfo = settingsMap.get('store_info');
+        const savedStoreInfoRaw = settingsMap.get('store_info');
+        const savedStoreInfo = isRecord(savedStoreInfoRaw) ? savedStoreInfoRaw : null;
         const legacyStoreName = settingsMap.get('store_name');
-        const legacyPickup = settingsMap.get('pickup_address');
+        const legacyPickupRaw = settingsMap.get('pickup_address');
+        const legacyPickupObj = isRecord(legacyPickupRaw) ? legacyPickupRaw : null;
+
+        const formattedLegacyPickup =
+          typeof legacyPickupRaw === 'string' && legacyPickupRaw.trim()
+            ? legacyPickupRaw.trim()
+            : legacyPickupObj
+              ? formatPickupFromObject(legacyPickupObj)
+              : null;
+
+        // Preserve structured pickup_address metadata if stored as JSON
+        if (legacyPickupObj) {
+          setPickupMeta({
+            street:
+              typeof legacyPickupObj['street'] === 'string' && legacyPickupObj['street'].trim()
+                ? legacyPickupObj['street'].trim()
+                : DEFAULT_PICKUP_META.street,
+            number:
+              typeof legacyPickupObj['number'] === 'string' && legacyPickupObj['number'].trim()
+                ? legacyPickupObj['number'].trim()
+                : DEFAULT_PICKUP_META.number,
+            neighborhood:
+              typeof legacyPickupObj['neighborhood'] === 'string' &&
+              legacyPickupObj['neighborhood'].trim()
+                ? legacyPickupObj['neighborhood'].trim()
+                : DEFAULT_PICKUP_META.neighborhood,
+            city:
+              typeof legacyPickupObj['city'] === 'string' && legacyPickupObj['city'].trim()
+                ? legacyPickupObj['city'].trim()
+                : DEFAULT_PICKUP_META.city,
+            state:
+              typeof legacyPickupObj['state'] === 'string' && legacyPickupObj['state'].trim()
+                ? legacyPickupObj['state'].trim()
+                : DEFAULT_PICKUP_META.state,
+            zip_code:
+              typeof legacyPickupObj['zip_code'] === 'string' && legacyPickupObj['zip_code'].trim()
+                ? legacyPickupObj['zip_code'].trim()
+                : DEFAULT_PICKUP_META.zip_code,
+          });
+        } else {
+          setPickupMeta(DEFAULT_PICKUP_META);
+        }
+
+        // 1. Store info
+        const legacyStoreNamePt =
+          isRecord(legacyStoreName) && typeof legacyStoreName['pt'] === 'string'
+            ? legacyStoreName['pt']
+            : typeof legacyStoreName === 'string'
+              ? legacyStoreName
+              : null;
 
         setStoreInfo({
           name:
-            savedStoreInfo?.name ||
-            (typeof legacyStoreName === 'object' && legacyStoreName?.pt) ||
-            (typeof legacyStoreName === 'string' ? legacyStoreName : DEFAULT_STORE_INFO.name),
-          description: savedStoreInfo?.description ?? DEFAULT_STORE_INFO.description,
-          phone: savedStoreInfo?.phone ?? '',
-          email: savedStoreInfo?.email ?? '',
+            (typeof savedStoreInfo?.['name'] === 'string' && savedStoreInfo['name']) ||
+            legacyStoreNamePt ||
+            DEFAULT_STORE_INFO.name,
+          description:
+            typeof savedStoreInfo?.['description'] === 'string'
+              ? savedStoreInfo['description']
+              : DEFAULT_STORE_INFO.description,
+          phone: typeof savedStoreInfo?.['phone'] === 'string' ? savedStoreInfo['phone'] : '',
+          email: typeof savedStoreInfo?.['email'] === 'string' ? savedStoreInfo['email'] : '',
           address:
-            savedStoreInfo?.address ||
-            (typeof legacyPickup === 'string'
-              ? legacyPickup
-              : typeof legacyPickup === 'object' && legacyPickup?.street
-                ? `${legacyPickup.street}, nº ${legacyPickup.number || ''} - ${legacyPickup.neighborhood || ''}, ${legacyPickup.city || ''} - ${legacyPickup.state || ''}, ${legacyPickup.zip_code || ''}`
-                : DEFAULT_STORE_INFO.address),
+            (typeof savedStoreInfo?.['address'] === 'string' && savedStoreInfo['address']) ||
+            formattedLegacyPickup ||
+            DEFAULT_STORE_INFO.address,
         });
 
-        // 2. Delivery & Pickup
-        const savedDelivery = settingsMap.get('delivery_settings');
-        const legacyFreeShipping = settingsMap.get('free_shipping');
+        // 2. Delivery & Km-based Origin
+        const savedDeliveryRaw = settingsMap.get('delivery_settings');
+        const savedDelivery = isRecord(savedDeliveryRaw) ? savedDeliveryRaw : null;
 
-        setDelivery({
-          delivery_enabled: savedDelivery?.delivery_enabled ?? true,
-          pickup_enabled: savedDelivery?.pickup_enabled ?? true,
-          shipping_cost: savedDelivery?.shipping_cost ?? (legacyFreeShipping?.cost ?? 0),
-          pickup_address:
-            savedDelivery?.pickup_address ||
-            (typeof legacyPickup === 'string'
-              ? legacyPickup
-              : typeof legacyPickup === 'object' && legacyPickup?.street
-                ? `${legacyPickup.street}, nº ${legacyPickup.number || ''} - ${legacyPickup.neighborhood || ''}, ${legacyPickup.city || ''} - ${legacyPickup.state || ''}, ${legacyPickup.zip_code || ''}`
-                : DEFAULT_DELIVERY.pickup_address),
-        });
+        const rawPricePerKm = parseLocaleNumber(savedDelivery?.['price_per_km']);
+        const resolvedPricePerKm =
+          rawPricePerKm !== null && rawPricePerKm >= 0 ? rawPricePerKm : DEFAULT_PRICE_PER_KM;
+
+        const rawLat =
+          parseLocaleNumber(savedDelivery?.['origin_lat']) ??
+          parseLocaleNumber(legacyPickupObj?.['lat']);
+        const rawLng =
+          parseLocaleNumber(savedDelivery?.['origin_lng']) ??
+          parseLocaleNumber(legacyPickupObj?.['lng']);
+
+        let resolvedLat = OFFICIAL_ORIGIN_LAT;
+        let resolvedLng = OFFICIAL_ORIGIN_LNG;
+        if (
+          rawLat !== null &&
+          rawLng !== null &&
+          isValidCoordinateRange(rawLat, rawLng) &&
+          !isLegacyWrongCoordinates(rawLat, rawLng)
+        ) {
+          resolvedLat = rawLat;
+          resolvedLng = rawLng;
+        }
+
+        const resolvedPickupAddress =
+          (typeof savedDelivery?.['pickup_address'] === 'string' &&
+            savedDelivery['pickup_address'].trim()) ||
+          formattedLegacyPickup ||
+          OFFICIAL_ORIGIN_ADDRESS;
+
+        const resolvedOriginAddress =
+          (typeof savedDelivery?.['origin_address'] === 'string' &&
+            savedDelivery['origin_address'].trim()) ||
+          (typeof legacyPickupObj?.['origin_address'] === 'string' &&
+            legacyPickupObj['origin_address'].trim()) ||
+          resolvedPickupAddress;
+
+        const nextDelivery: DeliverySettings = {
+          delivery_enabled:
+            typeof savedDelivery?.['delivery_enabled'] === 'boolean'
+              ? savedDelivery['delivery_enabled']
+              : true,
+          pickup_enabled:
+            typeof savedDelivery?.['pickup_enabled'] === 'boolean'
+              ? savedDelivery['pickup_enabled']
+              : true,
+          pricing_mode: 'per_km',
+          price_per_km: resolvedPricePerKm,
+          shipping_cost: 0,
+          pickup_address: resolvedPickupAddress,
+          origin_address: resolvedOriginAddress,
+          origin_lat: resolvedLat,
+          origin_lng: resolvedLng,
+          coords_source: 'manual',
+        };
+
+        setDelivery(nextDelivery);
+        setPricePerKmInput(resolvedPricePerKm.toFixed(2));
+        setOriginLatInput(String(resolvedLat));
+        setOriginLngInput(String(resolvedLng));
 
         // 3. Payments
-        const savedPayments = settingsMap.get('payment_methods');
+        const savedPaymentsRaw = settingsMap.get('payment_methods');
+        const savedPayments = isRecord(savedPaymentsRaw) ? savedPaymentsRaw : null;
         setPayments({
-          pix_enabled: savedPayments?.pix_enabled ?? true,
-          card_enabled: savedPayments?.card_enabled ?? true,
-          apple_pay_enabled: savedPayments?.apple_pay_enabled ?? true,
-          google_pay_enabled: savedPayments?.google_pay_enabled ?? true,
-          boleto_enabled: savedPayments?.boleto_enabled ?? true,
-          cash_on_delivery_enabled: savedPayments?.cash_on_delivery_enabled ?? true,
+          pix_enabled:
+            typeof savedPayments?.['pix_enabled'] === 'boolean'
+              ? savedPayments['pix_enabled']
+              : true,
+          card_enabled:
+            typeof savedPayments?.['card_enabled'] === 'boolean'
+              ? savedPayments['card_enabled']
+              : true,
+          apple_pay_enabled:
+            typeof savedPayments?.['apple_pay_enabled'] === 'boolean'
+              ? savedPayments['apple_pay_enabled']
+              : true,
+          google_pay_enabled:
+            typeof savedPayments?.['google_pay_enabled'] === 'boolean'
+              ? savedPayments['google_pay_enabled']
+              : true,
+          boleto_enabled:
+            typeof savedPayments?.['boleto_enabled'] === 'boolean'
+              ? savedPayments['boleto_enabled']
+              : true,
+          cash_on_delivery_enabled:
+            typeof savedPayments?.['cash_on_delivery_enabled'] === 'boolean'
+              ? savedPayments['cash_on_delivery_enabled']
+              : true,
         });
 
         // 4. Orders & Stock
-        const savedOrdersStock = settingsMap.get('orders_stock');
+        const savedOrdersStockRaw = settingsMap.get('orders_stock');
+        const savedOrdersStock = isRecord(savedOrdersStockRaw) ? savedOrdersStockRaw : null;
+        const parsedPrepTime = parseLocaleNumber(savedOrdersStock?.['prep_time_minutes']);
         setOrdersStock({
-          accept_orders: savedOrdersStock?.accept_orders ?? true,
-          prep_time_minutes: savedOrdersStock?.prep_time_minutes ?? 30,
-          stock_control: savedOrdersStock?.stock_control ?? true,
+          accept_orders:
+            typeof savedOrdersStock?.['accept_orders'] === 'boolean'
+              ? savedOrdersStock['accept_orders']
+              : true,
+          prep_time_minutes: parsedPrepTime !== null && parsedPrepTime > 0 ? Math.round(parsedPrepTime) : 30,
+          stock_control:
+            typeof savedOrdersStock?.['stock_control'] === 'boolean'
+              ? savedOrdersStock['stock_control']
+              : true,
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error fetching settings:', err);
-      setFetchError(err.message || 'Erro ao carregar as configurações');
+      const message = err instanceof Error ? err.message : 'Erro ao carregar as configurações';
+      setFetchError(message);
       toast.error('Erro ao carregar as configurações.');
     } finally {
       setLoading(false);
@@ -331,7 +494,7 @@ function AdminSettingsPage() {
   }, [fetchSettings]);
 
   // Persist a specific setting key
-  const saveSettingKey = async (key: string, value: any) => {
+  const saveSettingKey = async (key: string, value: Json) => {
     const { error } = await supabase
       .from('settings')
       .upsert(
@@ -345,29 +508,113 @@ function AdminSettingsPage() {
     if (error) throw error;
   };
 
+  // Validate and build normalized delivery payloads before saving
+  const buildValidatedDeliveryPayloads = (): {
+    deliveryPayload: Record<string, Json>;
+    pickupJsonPayload: Record<string, Json>;
+    normalizedDelivery: DeliverySettings;
+  } | null => {
+    const parsedPrice = parseLocaleNumber(pricePerKmInput);
+    if (parsedPrice === null || parsedPrice < 0) {
+      toast.error('Informe uma tarifa por km válida (maior ou igual a R$ 0,00).');
+      return null;
+    }
+
+    const parsedLat = parseLocaleNumber(originLatInput);
+    const parsedLng = parseLocaleNumber(originLngInput);
+    if (parsedLat === null || parsedLng === null || !isValidCoordinateRange(parsedLat, parsedLng)) {
+      toast.error('Coordenadas inválidas. Latitude deve estar entre -90 e 90, e Longitude entre -180 e 180.');
+      return null;
+    }
+
+    const cleanPickupAddress = delivery.pickup_address.trim() || OFFICIAL_ORIGIN_ADDRESS;
+    const cleanOriginAddress = delivery.origin_address.trim() || cleanPickupAddress;
+    const roundedPricePerKm = Number(parsedPrice.toFixed(2));
+
+    const normalizedDelivery: DeliverySettings = {
+      delivery_enabled: delivery.delivery_enabled,
+      pickup_enabled: delivery.pickup_enabled,
+      pricing_mode: 'per_km',
+      price_per_km: roundedPricePerKm,
+      shipping_cost: 0,
+      pickup_address: cleanPickupAddress,
+      origin_address: cleanOriginAddress,
+      origin_lat: parsedLat,
+      origin_lng: parsedLng,
+      coords_source: 'manual',
+    };
+
+    const deliveryPayload: Record<string, Json> = {
+      delivery_enabled: normalizedDelivery.delivery_enabled,
+      pickup_enabled: normalizedDelivery.pickup_enabled,
+      pricing_mode: 'per_km',
+      price_per_km: roundedPricePerKm,
+      shipping_cost: 0,
+      pickup_address: cleanPickupAddress,
+      origin_address: cleanOriginAddress,
+      origin_lat: parsedLat,
+      origin_lng: parsedLng,
+      coords_source: 'manual',
+    };
+
+    const pickupJsonPayload: Record<string, Json> = {
+      street: pickupMeta.street,
+      number: pickupMeta.number,
+      neighborhood: pickupMeta.neighborhood,
+      city: pickupMeta.city,
+      state: pickupMeta.state,
+      zip_code: pickupMeta.zip_code,
+      formatted: cleanPickupAddress,
+      origin_address: cleanOriginAddress,
+      lat: parsedLat,
+      lng: parsedLng,
+      coords_source: 'manual',
+    };
+
+    return { deliveryPayload, pickupJsonPayload, normalizedDelivery };
+  };
+
   // Save specific section
   const handleSaveSection = async (section: 'store' | 'delivery' | 'payments' | 'orders') => {
     try {
       setSavingSection(section);
 
       if (section === 'store') {
-        await saveSettingKey('store_info', storeInfo);
+        await saveSettingKey('store_info', {
+          name: storeInfo.name,
+          description: storeInfo.description,
+          phone: storeInfo.phone,
+          email: storeInfo.email,
+          address: storeInfo.address,
+        });
         await saveSettingKey('store_name', { pt: storeInfo.name });
       } else if (section === 'delivery') {
-        await saveSettingKey('delivery_settings', delivery);
-        await saveSettingKey('free_shipping', {
-          enabled: delivery.shipping_cost === 0,
-          cost: delivery.shipping_cost,
-        });
-        await saveSettingKey('pickup_address', delivery.pickup_address);
+        const validated = buildValidatedDeliveryPayloads();
+        if (!validated) return;
+        await saveSettingKey('delivery_settings', validated.deliveryPayload);
+        await saveSettingKey('pickup_address', validated.pickupJsonPayload);
+        await saveSettingKey('free_shipping', { enabled: false, cost: 0 });
+        setDelivery(validated.normalizedDelivery);
+        setPricePerKmInput(validated.normalizedDelivery.price_per_km.toFixed(2));
       } else if (section === 'payments') {
-        await saveSettingKey('payment_methods', payments);
+        await saveSettingKey('payment_methods', {
+          pix_enabled: payments.pix_enabled,
+          card_enabled: payments.card_enabled,
+          apple_pay_enabled: payments.apple_pay_enabled,
+          google_pay_enabled: payments.google_pay_enabled,
+          boleto_enabled: payments.boleto_enabled,
+          cash_on_delivery_enabled: payments.cash_on_delivery_enabled,
+        });
       } else if (section === 'orders') {
-        await saveSettingKey('orders_stock', ordersStock);
+        await saveSettingKey('orders_stock', {
+          accept_orders: ordersStock.accept_orders,
+          prep_time_minutes: ordersStock.prep_time_minutes,
+          stock_control: ordersStock.stock_control,
+        });
       }
 
       toast.success('Configurações salvas com sucesso.');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(`Error saving ${section} settings:`, err);
       toast.error('Erro ao salvar as configurações. Tente novamente.');
     } finally {
@@ -377,22 +624,41 @@ function AdminSettingsPage() {
 
   // Save all settings at once
   const handleSaveAll = async () => {
+    const validated = buildValidatedDeliveryPayloads();
+    if (!validated) return;
+
     try {
       setSavingAll(true);
       await Promise.all([
-        saveSettingKey('store_info', storeInfo),
-        saveSettingKey('store_name', { pt: storeInfo.name }),
-        saveSettingKey('delivery_settings', delivery),
-        saveSettingKey('free_shipping', {
-          enabled: delivery.shipping_cost === 0,
-          cost: delivery.shipping_cost,
+        saveSettingKey('store_info', {
+          name: storeInfo.name,
+          description: storeInfo.description,
+          phone: storeInfo.phone,
+          email: storeInfo.email,
+          address: storeInfo.address,
         }),
-        saveSettingKey('pickup_address', delivery.pickup_address),
-        saveSettingKey('payment_methods', payments),
-        saveSettingKey('orders_stock', ordersStock),
+        saveSettingKey('store_name', { pt: storeInfo.name }),
+        saveSettingKey('delivery_settings', validated.deliveryPayload),
+        saveSettingKey('pickup_address', validated.pickupJsonPayload),
+        saveSettingKey('free_shipping', { enabled: false, cost: 0 }),
+        saveSettingKey('payment_methods', {
+          pix_enabled: payments.pix_enabled,
+          card_enabled: payments.card_enabled,
+          apple_pay_enabled: payments.apple_pay_enabled,
+          google_pay_enabled: payments.google_pay_enabled,
+          boleto_enabled: payments.boleto_enabled,
+          cash_on_delivery_enabled: payments.cash_on_delivery_enabled,
+        }),
+        saveSettingKey('orders_stock', {
+          accept_orders: ordersStock.accept_orders,
+          prep_time_minutes: ordersStock.prep_time_minutes,
+          stock_control: ordersStock.stock_control,
+        }),
       ]);
+      setDelivery(validated.normalizedDelivery);
+      setPricePerKmInput(validated.normalizedDelivery.price_per_km.toFixed(2));
       toast.success('Todas as configurações foram salvas com sucesso.');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error saving all settings:', err);
       toast.error('Erro ao salvar as configurações. Tente novamente.');
     } finally {
@@ -400,202 +666,54 @@ function AdminSettingsPage() {
     }
   };
 
-  // ── Shipping Zones Handlers ───────────────────────────────────────────────
-
-  const handleOpenNewZone = () => {
-    setZoneForm(INITIAL_ZONE_FORM);
-    setIsZoneModalOpen(true);
+  const handleRestoreOfficialCoords = () => {
+    setDelivery((prev) => ({
+      ...prev,
+      origin_lat: OFFICIAL_ORIGIN_LAT,
+      origin_lng: OFFICIAL_ORIGIN_LNG,
+      coords_source: 'manual',
+    }));
+    setOriginLatInput(String(OFFICIAL_ORIGIN_LAT));
+    setOriginLngInput(String(OFFICIAL_ORIGIN_LNG));
+    toast.success('Coordenadas oficiais restauradas (-19.780838, -43.936634). Clique em Salvar para persistir.');
   };
 
-  const handleOpenEditZone = (zone: ShippingZone) => {
-    setZoneForm({
-      id: zone.id,
-      name: zone.name,
-      region_label: zone.region_label || '',
-      zip_start: zone.zip_start || '',
-      zip_end: zone.zip_end || '',
-      estimated_days_min: zone.estimated_days_min ?? 1,
-      estimated_days_max: zone.estimated_days_max ?? 3,
-      min_distance_km: zone.min_distance_km ?? 0,
-      max_distance_km: zone.max_distance_km,
-      has_no_max: zone.max_distance_km === null,
-      price: zone.price,
-      is_active: zone.is_active,
-    });
-    setIsZoneModalOpen(true);
-  };
+  const parsedPricePerKmPreview = useMemo(() => {
+    const parsed = parseLocaleNumber(pricePerKmInput);
+    return parsed !== null && parsed >= 0 ? parsed : delivery.price_per_km;
+  }, [pricePerKmInput, delivery.price_per_km]);
 
-  const handleToggleZoneActive = async (zone: ShippingZone) => {
-    const newStatus = !zone.is_active;
-    try {
-      setShippingZones((prev) =>
-        prev.map((z) => (z.id === zone.id ? { ...z, is_active: newStatus } : z))
-      );
-
-      const { error } = await supabase
-        .from('shipping_zones')
-        .update({ is_active: newStatus, updated_at: new Date().toISOString() })
-        .eq('id', zone.id);
-
-      if (error) throw error;
-      toast.success(`Zona "${zone.name}" ${newStatus ? 'ativada' : 'desativada'}.`);
-    } catch (err: any) {
-      setShippingZones((prev) =>
-        prev.map((z) => (z.id === zone.id ? { ...z, is_active: zone.is_active } : z))
-      );
-      toast.error('Erro ao atualizar status da zona.');
+  const parsedPreviewCoords = useMemo(() => {
+    const lat = parseLocaleNumber(originLatInput);
+    const lng = parseLocaleNumber(originLngInput);
+    if (lat !== null && lng !== null && isValidCoordinateRange(lat, lng)) {
+      return { valid: true as const, lat, lng };
     }
-  };
+    return {
+      valid: false as const,
+      lat: delivery.origin_lat,
+      lng: delivery.origin_lng,
+    };
+  }, [originLatInput, originLngInput, delivery.origin_lat, delivery.origin_lng]);
 
-  const handleSaveZone = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = zoneForm.name.trim();
-    const cleanRegion = zoneForm.region_label.trim();
-    const cleanZipStart = zoneForm.zip_start.replace(/\D/g, '');
-    const cleanZipEnd = zoneForm.zip_end.replace(/\D/g, '');
+  const osmEmbedUrl = useMemo(() => {
+    const { lat, lng } = parsedPreviewCoords;
+    const minLng = (lng - 0.005).toFixed(6);
+    const minLat = (lat - 0.004).toFixed(6);
+    const maxLng = (lng + 0.005).toFixed(6);
+    const maxLat = (lat + 0.004).toFixed(6);
+    return `https://www.openstreetmap.org/export/embed.html?bbox=${minLng}%2C${minLat}%2C${maxLng}%2C${maxLat}&layer=mapnik&marker=${lat}%2C${lng}`;
+  }, [parsedPreviewCoords]);
 
-    if (!cleanName) {
-      toast.error('O nome da zona é obrigatório.');
-      return;
-    }
+  const googleMapsUrl = useMemo(() => {
+    const { lat, lng } = parsedPreviewCoords;
+    return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+  }, [parsedPreviewCoords]);
 
-    // Validação de Faixa de CEP
-    if (cleanZipStart || cleanZipEnd) {
-      if (!cleanZipStart || cleanZipStart.length !== 8) {
-        toast.error('O CEP inicial deve possuir exatamente 8 dígitos numéricos.');
-        return;
-      }
-      if (!cleanZipEnd || cleanZipEnd.length !== 8) {
-        toast.error('O CEP final deve possuir exatamente 8 dígitos numéricos.');
-        return;
-      }
-      if (cleanZipStart > cleanZipEnd) {
-        toast.error('O CEP inicial não pode ser maior que o CEP final.');
-        return;
-      }
-      if (!cleanRegion) {
-        toast.error('A região/identificação é obrigatória quando a zona utilizar faixa de CEP.');
-        return;
-      }
-    }
-
-    if (zoneForm.price < 0) {
-      toast.error('O valor do frete não pode ser negativo.');
-      return;
-    }
-
-    if (zoneForm.estimated_days_min < 0) {
-      toast.error('O prazo mínimo de entrega não pode ser negativo.');
-      return;
-    }
-
-    if (zoneForm.estimated_days_max < zoneForm.estimated_days_min) {
-      toast.error('O prazo máximo de entrega não pode ser menor que o prazo mínimo.');
-      return;
-    }
-
-    if (zoneForm.min_distance_km < 0) {
-      toast.error('A distância mínima não pode ser negativa.');
-      return;
-    }
-
-    if (!zoneForm.has_no_max && zoneForm.max_distance_km !== null && zoneForm.max_distance_km < zoneForm.min_distance_km) {
-      toast.error('A distância máxima não pode ser menor que a distância mínima.');
-      return;
-    }
-
-    try {
-      setSavingZone(true);
-      const payload = {
-        name: cleanName,
-        region_label: cleanRegion || null,
-        zip_start: cleanZipStart || null,
-        zip_end: cleanZipEnd || null,
-        estimated_days_min: zoneForm.estimated_days_min,
-        estimated_days_max: zoneForm.estimated_days_max,
-        min_distance_km: zoneForm.min_distance_km,
-        max_distance_km: zoneForm.has_no_max ? null : zoneForm.max_distance_km,
-        price: zoneForm.price,
-        is_active: zoneForm.is_active,
-        updated_at: new Date().toISOString(),
-      };
-
-      if (zoneForm.id) {
-        // Update
-        const { data, error } = await supabase
-          .from('shipping_zones')
-          .update(payload)
-          .eq('id', zoneForm.id)
-          .select()
-          .single();
-
-        if (error) throw error;
-        toast.success('Zona de frete atualizada com sucesso.');
-        setShippingZones((prev) =>
-          prev.map((z) => (z.id === zoneForm.id ? (data as ShippingZone) : z))
-        );
-      } else {
-        // Insert
-        const { data, error } = await supabase
-          .from('shipping_zones')
-          .insert({
-            name: payload.name,
-            region_label: payload.region_label,
-            zip_start: payload.zip_start,
-            zip_end: payload.zip_end,
-            estimated_days_min: payload.estimated_days_min,
-            estimated_days_max: payload.estimated_days_max,
-            min_distance_km: payload.min_distance_km,
-            max_distance_km: payload.max_distance_km,
-            price: payload.price,
-            is_active: payload.is_active,
-          })
-          .select()
-          .single();
-
-        if (error) throw error;
-        toast.success('Zona de frete criada com sucesso.');
-        setShippingZones((prev) =>
-          [...prev, data as ShippingZone]
-        );
-      }
-
-      setIsZoneModalOpen(false);
-    } catch (err: any) {
-      console.error('[SHIPPING-ZONE-SAVE] Erro:', err);
-      toast.error(err.message || 'Erro ao salvar zona de frete.');
-    } finally {
-      setSavingZone(false);
-    }
-  };
-
-  const handleOpenDeleteZone = (zone: ShippingZone) => {
-    setZoneToDelete(zone);
-    setIsDeleteZoneOpen(true);
-  };
-
-  const handleConfirmDeleteZone = async () => {
-    if (!zoneToDelete) return;
-
-    try {
-      setDeletingZoneId(zoneToDelete.id);
-      const { error } = await supabase
-        .from('shipping_zones')
-        .delete()
-        .eq('id', zoneToDelete.id);
-
-      if (error) throw error;
-      toast.success(`Zona "${zoneToDelete.name}" excluída com sucesso.`);
-      setShippingZones((prev) => prev.filter((z) => z.id !== zoneToDelete.id));
-      setIsDeleteZoneOpen(false);
-      setZoneToDelete(null);
-    } catch (err: any) {
-      console.error('[SHIPPING-ZONE-DELETE] Erro:', err);
-      toast.error('Erro ao excluir zona de frete.');
-    } finally {
-      setDeletingZoneId(null);
-    }
-  };
+  const openStreetMapUrl = useMemo(() => {
+    const { lat, lng } = parsedPreviewCoords;
+    return `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=17/${lat}/${lng}`;
+  }, [parsedPreviewCoords]);
 
   // ── Password Reset Handlers ───────────────────────────────────────────────
 
@@ -645,8 +763,8 @@ function AdminSettingsPage() {
         setNewPassword('');
         setConfirmPassword('');
       }
-    } catch (err: any) {
-      toast.error(err.message || 'Erro ao atualizar a senha.');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao atualizar a senha.');
     } finally {
       setResettingPassword(false);
     }
@@ -943,7 +1061,7 @@ function AdminSettingsPage() {
                       Entrega e Retirada
                     </h2>
                     <p className="text-xs sm:text-sm" style={{ color: 'var(--muted-foreground)' }}>
-                      Opções de despacho, endereço de retirada no balcão e zonas de entrega.
+                      Opções de despacho, tarifa por km rodado, endereço e coordenadas de origem.
                     </p>
                   </div>
                 </div>
@@ -982,7 +1100,7 @@ function AdminSettingsPage() {
                         Entrega no Endereço
                       </Label>
                       <p className="text-xs" style={{ color: 'var(--muted-foreground)' }}>
-                        Permite envio de pedidos no endereço informado pelo cliente
+                        Permite envio de pedidos com frete calculado por km rodado
                       </p>
                     </div>
                     <AdminSwitch
@@ -1002,7 +1120,7 @@ function AdminSettingsPage() {
                         Retirada no Local
                       </Label>
                       <p className="text-xs" style={{ color: 'var(--muted-foreground)' }}>
-                        Permite que o cliente retire o pedido pronto na loja física
+                        Permite retirada gratuita na loja física
                       </p>
                     </div>
                     <AdminSwitch
@@ -1013,49 +1131,47 @@ function AdminSettingsPage() {
                   </div>
                 </div>
 
-                {/* Frete Padrão Info Card */}
+                {/* Tarifa por Km Rodado + Simulação ao Vivo */}
                 <div
-                  className="p-4 rounded-xl border space-y-3"
+                  className="p-4 rounded-xl border space-y-4"
                   style={{ backgroundColor: 'var(--background)', borderColor: 'var(--border)' }}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
                       <span className="text-xs font-semibold uppercase tracking-wider block" style={{ color: 'var(--muted-foreground)' }}>
-                        Valor do Frete Padrão
+                        Tarifa de Entrega por Quilômetro
                       </span>
                       <div className="text-lg font-bold mt-0.5" style={{ color: 'var(--foreground)' }}>
-                        {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(delivery.shipping_cost)}
+                        {formatBRL(parsedPricePerKmPreview)} / km
                       </div>
                     </div>
 
                     <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>
-                        {delivery.shipping_cost === 0
-                          ? 'Frete padrão configurado como gratuito.'
-                          : `Taxa padrão de ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(delivery.shipping_cost)}`}
-                      </span>
+                      <Navigation className="w-3.5 h-3.5" />
+                      <span>Modo ativo: Rota rodoviária por km</span>
                     </div>
                   </div>
 
                   <div className="pt-2 border-t flex flex-col sm:flex-row sm:items-center gap-3" style={{ borderColor: 'var(--border)' }}>
-                    <div className="w-full sm:w-48 space-y-1">
-                      <Label htmlFor="shipping-cost-input" className="text-xs font-medium block" style={{ color: 'var(--foreground)' }}>
-                        Ajustar taxa padrão (R$)
+                    <div className="w-full sm:w-52 space-y-1">
+                      <Label htmlFor="price-per-km-input" className="text-xs font-semibold block" style={{ color: 'var(--foreground)' }}>
+                        Preço por km (R$/km)
                       </Label>
                       <Input
-                        id="shipping-cost-input"
-                        type="number"
-                        min="0"
-                        step="0.50"
-                        value={delivery.shipping_cost}
-                        onChange={(e) =>
-                          setDelivery({
-                            ...delivery,
-                            shipping_cost: Math.max(0, parseFloat(e.target.value) || 0),
-                          })
-                        }
-                        className="h-10 rounded-xl text-sm"
+                        id="price-per-km-input"
+                        type="text"
+                        inputMode="decimal"
+                        value={pricePerKmInput}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setPricePerKmInput(raw);
+                          const parsed = parseLocaleNumber(raw);
+                          if (parsed !== null && parsed >= 0) {
+                            setDelivery((prev) => ({ ...prev, price_per_km: parsed }));
+                          }
+                        }}
+                        placeholder="1.70"
+                        className="h-10 rounded-xl text-sm font-mono"
                         style={{
                           backgroundColor: 'var(--card)',
                           borderColor: 'var(--border)',
@@ -1064,250 +1180,266 @@ function AdminSettingsPage() {
                       />
                     </div>
                     <p className="text-xs flex-1" style={{ color: 'var(--muted-foreground)' }}>
-                      Defina 0 para frete grátis por padrão. Caso nenhuma zona de frete específica se aplique, esse valor será utilizado no checkout.
+                      Calculado sobre a distância real por rota (carro) entre o ponto de origem e o endereço do cliente. Padrão oficial: R$ 1,70/km.
                     </p>
+                  </div>
+
+                  {/* Exemplos ao vivo */}
+                  <div className="pt-3 border-t space-y-2" style={{ borderColor: 'var(--border)' }}>
+                    <span className="text-xs font-semibold block" style={{ color: 'var(--muted-foreground)' }}>
+                      Simulação em tempo real com a tarifa atual:
+                    </span>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {PREVIEW_DISTANCES_KM.map((km) => (
+                        <div
+                          key={km}
+                          className="p-2.5 rounded-lg border text-center"
+                          style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
+                        >
+                          <span className="text-[11px] block" style={{ color: 'var(--muted-foreground)' }}>
+                            {km} km
+                          </span>
+                          <span className="text-sm font-bold" style={{ color: 'var(--primary)' }}>
+                            {formatBRL(calculateShippingCentsHalfUp(km, parsedPricePerKmPreview))}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
-                {/* Pickup Address */}
-                <div className="space-y-1.5">
-                  <Label htmlFor="pickup-address" className="text-xs sm:text-sm font-semibold block" style={{ color: 'var(--foreground)' }}>
-                    <div className="flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5" style={{ color: 'var(--muted-foreground)' }} />
-                      <span>Endereço de Retirada no Local</span>
-                    </div>
-                  </Label>
-                  <Input
-                    id="pickup-address"
-                    value={delivery.pickup_address}
-                    onChange={(e) => setDelivery({ ...delivery, pickup_address: e.target.value })}
-                    placeholder="R. Urupema, nº 150 - São Cosme de Baixo, Santa Luzia - MG, 33130-140"
-                    className="h-11 rounded-xl text-sm"
-                    style={{
-                      backgroundColor: 'var(--background)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--foreground)',
-                    }}
-                  />
-                  <p className="text-xs" style={{ color: 'var(--muted-foreground)' }}>
-                    Endereço exibido aos clientes no checkout quando selecionarem &quot;Retirada no Local&quot;.
-                  </p>
+                {/* Pickup & Origin Addresses */}
+                <div className="grid grid-cols-1 gap-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="pickup-address" className="text-xs sm:text-sm font-semibold block" style={{ color: 'var(--foreground)' }}>
+                      <div className="flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5" style={{ color: 'var(--muted-foreground)' }} />
+                        <span>Endereço de Retirada no Local</span>
+                      </div>
+                    </Label>
+                    <Input
+                      id="pickup-address"
+                      value={delivery.pickup_address}
+                      onChange={(e) => setDelivery({ ...delivery, pickup_address: e.target.value })}
+                      placeholder={OFFICIAL_ORIGIN_ADDRESS}
+                      className="h-11 rounded-xl text-sm"
+                      style={{
+                        backgroundColor: 'var(--background)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--foreground)',
+                      }}
+                    />
+                    <p className="text-xs" style={{ color: 'var(--muted-foreground)' }}>
+                      Endereço exibido aos clientes no checkout quando selecionarem &quot;Retirada no Local&quot; (sempre grátis).
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="origin-address" className="text-xs sm:text-sm font-semibold block" style={{ color: 'var(--foreground)' }}>
+                      <div className="flex items-center gap-1.5">
+                        <Navigation className="w-3.5 h-3.5" style={{ color: 'var(--muted-foreground)' }} />
+                        <span>Endereço de Origem das Entregas</span>
+                      </div>
+                    </Label>
+                    <Input
+                      id="origin-address"
+                      value={delivery.origin_address}
+                      onChange={(e) => setDelivery({ ...delivery, origin_address: e.target.value })}
+                      placeholder={OFFICIAL_ORIGIN_ADDRESS}
+                      className="h-11 rounded-xl text-sm"
+                      style={{
+                        backgroundColor: 'var(--background)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--foreground)',
+                      }}
+                    />
+                    <p className="text-xs" style={{ color: 'var(--muted-foreground)' }}>
+                      Endereço de referência do depósito/loja de onde partem as rotas de entrega.
+                    </p>
+                  </div>
                 </div>
               </div>
 
-              {/* ── Sub-seção: Zonas de Entrega e Tarifas (shipping_zones) ── */}
+              {/* ── Sub-seção: Coordenadas Manuais de Origem & Mapa ── */}
               <div className="pt-4 border-t space-y-4" style={{ borderColor: 'var(--border)' }}>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h3 className="text-base font-bold flex items-center gap-2" style={{ color: 'var(--foreground)' }}>
-                      <Navigation className="w-4 h-4 text-primary" />
-                      <span>Zonas de Entrega e Tarifas</span>
+                      <MapPin className="w-4 h-4 text-primary" />
+                      <span>Coordenadas da Origem (Manual)</span>
                     </h3>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Configure regras de entrega baseadas em faixas de CEP/região ou faixas de distância.
+                      As coordenadas manuais são preservadas com prioridade máxima no cálculo de rotas (coords_source: manual).
                     </p>
                   </div>
 
                   <button
                     type="button"
-                    onClick={handleOpenNewZone}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold shadow-xs transition-all hover:opacity-90 cursor-pointer self-start sm:self-auto"
-                    style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-foreground)' }}
+                    onClick={handleRestoreOfficialCoords}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-all hover:opacity-80 cursor-pointer self-start sm:self-auto"
+                    style={{
+                      backgroundColor: 'var(--background)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--foreground)',
+                    }}
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Adicionar zona</span>
+                    <RotateCcw className="w-3.5 h-3.5 text-primary" />
+                    <span>Restaurar coordenadas oficiais</span>
                   </button>
                 </div>
 
-                {loadingZones ? (
-                  <div className="py-6 text-center text-xs text-muted-foreground">
-                    <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-primary" />
-                    Carregando zonas de entrega...
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="origin-lat-input" className="text-xs font-semibold block" style={{ color: 'var(--foreground)' }}>
+                      Latitude da Origem (origin_lat)
+                    </Label>
+                    <Input
+                      id="origin-lat-input"
+                      type="text"
+                      inputMode="decimal"
+                      value={originLatInput}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setOriginLatInput(raw);
+                        const parsed = parseLocaleNumber(raw);
+                        if (parsed !== null && parsed >= -90 && parsed <= 90) {
+                          setDelivery((prev) => ({
+                            ...prev,
+                            origin_lat: parsed,
+                            coords_source: 'manual',
+                          }));
+                        }
+                      }}
+                      placeholder="-19.780838"
+                      className="h-11 rounded-xl text-sm font-mono"
+                      style={{
+                        backgroundColor: 'var(--background)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--foreground)',
+                      }}
+                    />
                   </div>
-                ) : shippingZones.length === 0 ? (
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="origin-lng-input" className="text-xs font-semibold block" style={{ color: 'var(--foreground)' }}>
+                      Longitude da Origem (origin_lng)
+                    </Label>
+                    <Input
+                      id="origin-lng-input"
+                      type="text"
+                      inputMode="decimal"
+                      value={originLngInput}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setOriginLngInput(raw);
+                        const parsed = parseLocaleNumber(raw);
+                        if (parsed !== null && parsed >= -180 && parsed <= 180) {
+                          setDelivery((prev) => ({
+                            ...prev,
+                            origin_lng: parsed,
+                            coords_source: 'manual',
+                          }));
+                        }
+                      }}
+                      placeholder="-43.936634"
+                      className="h-11 rounded-xl text-sm font-mono"
+                      style={{
+                        backgroundColor: 'var(--background)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--foreground)',
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {!parsedPreviewCoords.valid && (
                   <div
-                    className="p-6 rounded-xl border text-center space-y-2"
-                    style={{ backgroundColor: 'var(--background)', borderColor: 'var(--border)' }}
+                    className="p-3 rounded-xl border text-xs flex items-center gap-2"
+                    style={{
+                      backgroundColor: 'rgba(220, 38, 38, 0.08)',
+                      borderColor: 'rgba(220, 38, 38, 0.25)',
+                      color: 'var(--destructive)',
+                    }}
                   >
-                    <p className="text-xs font-semibold" style={{ color: 'var(--foreground)' }}>
-                      Nenhuma zona de entrega configurada
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>
+                      Coordenadas digitadas inválidas. Latitude deve estar entre -90 e 90 e Longitude entre -180 e 180.
+                    </span>
+                  </div>
+                )}
+
+                {/* Pré-visualização interativa no mapa */}
+                <div
+                  className="rounded-xl border overflow-hidden"
+                  style={{ backgroundColor: 'var(--background)', borderColor: 'var(--border)' }}
+                >
+                  <div
+                    className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs"
+                    style={{ borderColor: 'var(--border)' }}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold" style={{ color: 'var(--foreground)' }}>
+                        Validação Visual do Ponto de Origem
+                      </span>
+                      <span
+                        className="px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                        style={{ backgroundColor: 'rgba(59, 130, 246, 0.12)', color: 'var(--primary)' }}
+                      >
+                        coords_source: {delivery.coords_source}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <a
+                        href={googleMapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-primary hover:underline no-underline"
+                      >
+                        <span>Google Maps</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <a
+                        href={openStreetMapUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-primary hover:underline no-underline"
+                      >
+                        <span>OpenStreetMap</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  </div>
+
+                  <div className="w-full h-56 sm:h-64 bg-muted relative">
+                    <iframe
+                      title="Pré-visualização da origem no OpenStreetMap"
+                      src={osmEmbedUrl}
+                      className="w-full h-full border-0"
+                      loading="lazy"
+                    />
+                  </div>
+                </div>
+
+                {/* Nota sobre zonas legadas */}
+                <div
+                  className="p-3.5 rounded-xl border flex items-start gap-2.5 text-xs"
+                  style={{
+                    backgroundColor: 'var(--background)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--muted-foreground)',
+                  }}
+                >
+                  <Info className="w-4 h-4 shrink-0 mt-0.5 text-primary" />
+                  <div className="space-y-0.5">
+                    <p className="font-semibold" style={{ color: 'var(--foreground)' }}>
+                      Zonas de entrega legadas por faixa de CEP desativadas
                     </p>
-                    <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                      As entregas utilizarão a taxa de frete padrão configurada acima. Você pode criar faixas de CEP específicas para cobrar valores diferentes conforme a região.
+                    <p className="leading-relaxed">
+                      As antigas regras por faixa de CEP (<code className="font-mono">shipping_zones</code>) foram desativadas e são mantidas no banco de dados apenas para histórico e compatibilidade com pedidos anteriores. Todo cálculo atual utiliza distância rodoviária por km a partir das coordenadas de origem acima.
                     </p>
                   </div>
-                ) : (
-                  <>
-                    {/* Desktop Table View */}
-                    <div className="hidden sm:block overflow-hidden rounded-xl border shadow-xs" style={{ borderColor: 'var(--border)' }}>
-                      <table className="w-full text-xs">
-                        <thead>
-                          <tr style={{ backgroundColor: 'var(--muted)' }}>
-                            <th className="px-4 py-3 text-left font-semibold uppercase text-muted-foreground">Zona / Região</th>
-                            <th className="px-4 py-3 text-left font-semibold uppercase text-muted-foreground">Faixa de Atendimento</th>
-                            <th className="px-4 py-3 text-left font-semibold uppercase text-muted-foreground">Prazo Estimado</th>
-                            <th className="px-4 py-3 text-left font-semibold uppercase text-muted-foreground">Valor do Frete</th>
-                            <th className="px-4 py-3 text-center font-semibold uppercase text-muted-foreground">Status</th>
-                            <th className="px-4 py-3 text-right font-semibold uppercase text-muted-foreground">Ações</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y" style={{ backgroundColor: 'var(--background)', borderColor: 'var(--border)' }}>
-                          {shippingZones.map((zone) => (
-                            <tr
-                              key={zone.id}
-                              className="hover:bg-muted/30 transition-colors"
-                            >
-                              <td className="px-4 py-3.5">
-                                <p className="font-semibold" style={{ color: 'var(--foreground)' }}>
-                                  {zone.name}
-                                </p>
-                                {zone.region_label && (
-                                  <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary mt-0.5">
-                                    {zone.region_label}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="px-4 py-3.5 text-muted-foreground">
-                                {zone.zip_start && zone.zip_end ? (
-                                  <span className="font-mono text-[11px]">
-                                    CEP {zone.zip_start.slice(0, 5)}-{zone.zip_start.slice(5)} a {zone.zip_end.slice(0, 5)}-{zone.zip_end.slice(5)}
-                                  </span>
-                                ) : (
-                                  <span>{zone.min_distance_km} km {zone.max_distance_km !== null ? `até ${zone.max_distance_km} km` : 'em diante'}</span>
-                                )}
-                              </td>
-                              <td className="px-4 py-3.5 text-muted-foreground">
-                                {zone.estimated_days_min !== null && zone.estimated_days_max !== null && zone.estimated_days_min !== undefined && zone.estimated_days_max !== undefined ? (
-                                  <span>
-                                    {zone.estimated_days_min === zone.estimated_days_max
-                                      ? `${zone.estimated_days_min} dia(s) úteis`
-                                      : `${zone.estimated_days_min} a ${zone.estimated_days_max} dias úteis`}
-                                  </span>
-                                ) : (
-                                  <span>Padrão</span>
-                                )}
-                              </td>
-                              <td className="px-4 py-3.5 font-bold" style={{ color: 'var(--foreground)' }}>
-                                {zone.price === 0 ? (
-                                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Grátis</span>
-                                ) : (
-                                  new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(zone.price)
-                                )}
-                              </td>
-                              <td className="px-4 py-3.5 text-center">
-                                <AdminSwitch
-                                  checked={zone.is_active}
-                                  onCheckedChange={() => handleToggleZoneActive(zone)}
-                                />
-                              </td>
-                              <td className="px-4 py-3.5 text-right">
-                                <div className="flex items-center justify-end gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditZone(zone)}
-                                    aria-label={`Editar zona ${zone.name}`}
-                                    className="p-1.5 rounded-lg border text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
-                                    style={{ borderColor: 'var(--border)' }}
-                                    title="Editar zona"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenDeleteZone(zone)}
-                                    disabled={deletingZoneId === zone.id}
-                                    aria-label={`Excluir zona ${zone.name}`}
-                                    className="p-1.5 rounded-lg border text-destructive hover:bg-destructive/10 transition-colors cursor-pointer disabled:opacity-50"
-                                    style={{ borderColor: 'var(--border)' }}
-                                    title="Excluir zona"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {/* Mobile Cards View */}
-                    <div className="sm:hidden space-y-3">
-                      {shippingZones.map((zone) => (
-                        <div
-                          key={zone.id}
-                          className="p-3.5 rounded-xl border space-y-2.5 shadow-xs"
-                          style={{ backgroundColor: 'var(--background)', borderColor: 'var(--border)' }}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <p className="text-sm font-bold" style={{ color: 'var(--foreground)' }}>
-                                {zone.name}
-                              </p>
-                              {zone.region_label && (
-                                <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary mt-0.5">
-                                  {zone.region_label}
-                                </span>
-                              )}
-                              <p className="text-xs text-muted-foreground mt-1">
-                                {zone.zip_start && zone.zip_end ? (
-                                  <span className="font-mono">
-                                    CEP: {zone.zip_start.slice(0, 5)}-{zone.zip_start.slice(5)} a {zone.zip_end.slice(0, 5)}-{zone.zip_end.slice(5)}
-                                  </span>
-                                ) : (
-                                  <span>Distância: {zone.min_distance_km} km {zone.max_distance_km !== null ? `até ${zone.max_distance_km} km` : 'em diante'}</span>
-                                )}
-                              </p>
-                              {zone.estimated_days_min !== null && zone.estimated_days_max !== null && zone.estimated_days_min !== undefined && zone.estimated_days_max !== undefined && (
-                                <p className="text-[11px] text-muted-foreground mt-0.5">
-                                  Prazo: {zone.estimated_days_min === zone.estimated_days_max ? `${zone.estimated_days_min} dia(s) úteis` : `${zone.estimated_days_min} a ${zone.estimated_days_max} dias úteis`}
-                                </p>
-                              )}
-                            </div>
-                            <AdminSwitch
-                              checked={zone.is_active}
-                              onCheckedChange={() => handleToggleZoneActive(zone)}
-                            />
-                          </div>
-
-                          <div className="flex items-center justify-between pt-2 border-t text-xs" style={{ borderColor: 'var(--border)' }}>
-                            <div>
-                              <span className="text-muted-foreground block text-[11px]">Frete:</span>
-                              <span className="font-bold text-sm" style={{ color: 'var(--foreground)' }}>
-                                {zone.price === 0 ? (
-                                  <span className="text-emerald-600 dark:text-emerald-400">Grátis</span>
-                                ) : (
-                                  new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(zone.price)
-                                )}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEditZone(zone)}
-                                aria-label={`Editar zona ${zone.name}`}
-                                className="p-1.5 rounded-lg border text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
-                                style={{ borderColor: 'var(--border)' }}
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenDeleteZone(zone)}
-                                disabled={deletingZoneId === zone.id}
-                                aria-label={`Excluir zona ${zone.name}`}
-                                className="p-1.5 rounded-lg border text-destructive hover:bg-destructive/10 transition-colors cursor-pointer disabled:opacity-50"
-                                style={{ borderColor: 'var(--border)' }}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
+                </div>
               </div>
             </section>
 
@@ -1741,7 +1873,11 @@ function AdminSettingsPage() {
                       Nome do Administrador
                     </span>
                     <div className="text-sm font-semibold mt-1" style={{ color: 'var(--foreground)' }}>
-                      {profile?.name || user?.user_metadata?.name || 'Administrador'}
+                      {profile?.name ||
+                        (typeof user?.user_metadata?.['name'] === 'string'
+                          ? user.user_metadata['name']
+                          : null) ||
+                        'Administrador'}
                     </div>
                   </div>
 
@@ -1789,395 +1925,6 @@ function AdminSettingsPage() {
             </section>
           </div>
         )}
-
-        {/* ── Dialog Criar/Editar Zona de Frete ── */}
-        <Dialog open={isZoneModalOpen} onOpenChange={setIsZoneModalOpen}>
-          <DialogContent
-            className="sm:max-w-lg rounded-2xl max-h-[90vh] overflow-y-auto"
-            style={{
-              backgroundColor: 'var(--card)',
-              borderColor: 'var(--border)',
-              color: 'var(--foreground)',
-            }}
-          >
-            <DialogHeader>
-              <div className="flex items-center gap-2.5 pr-6">
-                <div
-                  className="w-9 h-9 rounded-lg flex items-center justify-center border shrink-0"
-                  style={{
-                    backgroundColor: 'var(--background)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--primary)',
-                  }}
-                >
-                  <Navigation className="w-5 h-5" />
-                </div>
-                <div>
-                  <DialogTitle className="text-lg font-bold" style={{ color: 'var(--foreground)' }}>
-                    {zoneForm.id ? 'Editar Zona de Frete' : 'Nova Zona de Frete'}
-                  </DialogTitle>
-                  <DialogDescription style={{ color: 'var(--muted-foreground)' }}>
-                    Configure a faixa de CEP ou distância, prazos e taxa de entrega.
-                  </DialogDescription>
-                </div>
-              </div>
-            </DialogHeader>
-
-            <form onSubmit={handleSaveZone} className="space-y-4 py-2">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="zone-name" className="text-xs sm:text-sm font-semibold block" style={{ color: 'var(--foreground)' }}>
-                    Nome da Zona <span style={{ color: 'var(--destructive)' }}>*</span>
-                  </Label>
-                  <Input
-                    id="zone-name"
-                    required
-                    placeholder="Ex: Santa Luzia - Sede / Central"
-                    value={zoneForm.name}
-                    onChange={(e) => setZoneForm({ ...zoneForm, name: e.target.value })}
-                    className="rounded-xl h-11"
-                    disabled={savingZone}
-                    style={{
-                      backgroundColor: 'var(--background)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--foreground)',
-                    }}
-                  />
-                </div>
-
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="zone-region" className="text-xs sm:text-sm font-semibold block" style={{ color: 'var(--foreground)' }}>
-                    Região / Identificação
-                  </Label>
-                  <Input
-                    id="zone-region"
-                    placeholder="Ex: Santa Luzia, BH Centro, Grande BH"
-                    value={zoneForm.region_label}
-                    onChange={(e) => setZoneForm({ ...zoneForm, region_label: e.target.value })}
-                    className="rounded-xl h-11"
-                    disabled={savingZone}
-                    style={{
-                      backgroundColor: 'var(--background)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--foreground)',
-                    }}
-                  />
-                  <span className="text-[11px] text-muted-foreground block">
-                    Nome da cidade, bairro ou macrorregião atendida por esta faixa.
-                  </span>
-                </div>
-              </div>
-
-              {/* Faixa de CEP */}
-              <div className="p-3.5 rounded-xl border space-y-3" style={{ backgroundColor: 'var(--background)', borderColor: 'var(--border)' }}>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold" style={{ color: 'var(--foreground)' }}>
-                    Faixa de CEP de Atendimento
-                  </span>
-                  <span className="text-[11px] text-muted-foreground">8 dígitos numéricos</span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="zone-zip-start" className="text-xs font-semibold block" style={{ color: 'var(--foreground)' }}>
-                      CEP Inicial
-                    </Label>
-                    <Input
-                      id="zone-zip-start"
-                      maxLength={9}
-                      placeholder="33000-000"
-                      value={zoneForm.zip_start}
-                      onChange={(e) => setZoneForm({ ...zoneForm, zip_start: e.target.value })}
-                      className="rounded-xl h-10 font-mono text-xs"
-                      disabled={savingZone}
-                      style={{
-                        backgroundColor: 'var(--card)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--foreground)',
-                      }}
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="zone-zip-end" className="text-xs font-semibold block" style={{ color: 'var(--foreground)' }}>
-                      CEP Final
-                    </Label>
-                    <Input
-                      id="zone-zip-end"
-                      maxLength={9}
-                      placeholder="33199-999"
-                      value={zoneForm.zip_end}
-                      onChange={(e) => setZoneForm({ ...zoneForm, zip_end: e.target.value })}
-                      className="rounded-xl h-10 font-mono text-xs"
-                      disabled={savingZone}
-                      style={{
-                        backgroundColor: 'var(--card)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--foreground)',
-                      }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Prazos de Entrega */}
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="zone-days-min" className="text-xs sm:text-sm font-semibold block" style={{ color: 'var(--foreground)' }}>
-                    Prazo Mínimo (dias)
-                  </Label>
-                  <Input
-                    id="zone-days-min"
-                    type="number"
-                    min="0"
-                    value={zoneForm.estimated_days_min}
-                    onChange={(e) =>
-                      setZoneForm({ ...zoneForm, estimated_days_min: Math.max(0, parseInt(e.target.value) || 0) })
-                    }
-                    className="rounded-xl h-11 font-mono"
-                    disabled={savingZone}
-                    style={{
-                      backgroundColor: 'var(--background)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--foreground)',
-                    }}
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="zone-days-max" className="text-xs sm:text-sm font-semibold block" style={{ color: 'var(--foreground)' }}>
-                    Prazo Máximo (dias)
-                  </Label>
-                  <Input
-                    id="zone-days-max"
-                    type="number"
-                    min={zoneForm.estimated_days_min}
-                    value={zoneForm.estimated_days_max}
-                    onChange={(e) =>
-                      setZoneForm({ ...zoneForm, estimated_days_max: Math.max(zoneForm.estimated_days_min, parseInt(e.target.value) || 0) })
-                    }
-                    className="rounded-xl h-11 font-mono"
-                    disabled={savingZone}
-                    style={{
-                      backgroundColor: 'var(--background)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--foreground)',
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* Valor do Frete */}
-              <div className="space-y-1.5">
-                <Label htmlFor="zone-price" className="text-xs sm:text-sm font-semibold block" style={{ color: 'var(--foreground)' }}>
-                  Valor do Frete (R$) <span style={{ color: 'var(--destructive)' }}>*</span>
-                </Label>
-                <Input
-                  id="zone-price"
-                  type="number"
-                  min="0"
-                  step="0.50"
-                  required
-                  value={zoneForm.price}
-                  onChange={(e) =>
-                    setZoneForm({ ...zoneForm, price: Math.max(0, parseFloat(e.target.value) || 0) })
-                  }
-                  className="rounded-xl h-11 font-mono"
-                  disabled={savingZone}
-                  style={{
-                    backgroundColor: 'var(--background)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--foreground)',
-                  }}
-                />
-                <span className="text-[11px] text-muted-foreground block">
-                  Defina 0 para frete grátis nesta zona.
-                </span>
-              </div>
-
-              {/* Compatibilidade Legada: Distância em km */}
-              <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border)' }}>
-                <p className="text-xs font-semibold text-muted-foreground">
-                  Compatibilidade Legada (Distância em km)
-                </p>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="zone-min" className="text-xs text-muted-foreground block">
-                      Distância Mín. (km)
-                    </Label>
-                    <Input
-                      id="zone-min"
-                      type="number"
-                      min="0"
-                      step="0.5"
-                      value={zoneForm.min_distance_km}
-                      onChange={(e) =>
-                        setZoneForm({ ...zoneForm, min_distance_km: Math.max(0, parseFloat(e.target.value) || 0) })
-                      }
-                      className="rounded-xl h-9 font-mono text-xs"
-                      disabled={savingZone}
-                      style={{
-                        backgroundColor: 'var(--background)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--foreground)',
-                      }}
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="zone-max" className="text-xs text-muted-foreground block">
-                      Distância Máx. (km)
-                    </Label>
-                    <Input
-                      id="zone-max"
-                      type="number"
-                      min={zoneForm.min_distance_km}
-                      step="0.5"
-                      disabled={zoneForm.has_no_max || savingZone}
-                      value={zoneForm.has_no_max ? '' : (zoneForm.max_distance_km ?? '')}
-                      onChange={(e) =>
-                        setZoneForm({
-                          ...zoneForm,
-                          max_distance_km: e.target.value ? parseFloat(e.target.value) : null,
-                        })
-                      }
-                      placeholder="Sem limite"
-                      className="rounded-xl h-9 font-mono text-xs"
-                      style={{
-                        backgroundColor: 'var(--background)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--foreground)',
-                      }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div
-                className="pt-2 border-t flex items-center justify-between"
-                style={{ borderColor: 'var(--border)' }}
-              >
-                <div>
-                  <Label htmlFor="zone-active" className="text-xs sm:text-sm font-semibold cursor-pointer block" style={{ color: 'var(--foreground)' }}>
-                    Zona Ativa
-                  </Label>
-                  <p className="text-[11px] text-muted-foreground">
-                    Determina se a faixa será aplicada no cálculo de frete
-                  </p>
-                </div>
-                <AdminSwitch
-                  id="zone-active"
-                  checked={zoneForm.is_active}
-                  onCheckedChange={(checked) => setZoneForm({ ...zoneForm, is_active: checked })}
-                  disabled={savingZone}
-                />
-              </div>
-
-              <DialogFooter className="flex flex-col-reverse sm:flex-row gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsZoneModalOpen(false)}
-                  disabled={savingZone}
-                  className="px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors hover:opacity-80 disabled:opacity-50 cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--background)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--foreground)',
-                  }}
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingZone}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-foreground)' }}
-                >
-                  {savingZone ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Salvando...</span>
-                    </>
-                  ) : zoneForm.id ? (
-                    'Salvar alterações'
-                  ) : (
-                    'Criar zona'
-                  )}
-                </button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
-
-        {/* ── Dialog Excluir Zona de Frete ── */}
-        <Dialog open={isDeleteZoneOpen} onOpenChange={setIsDeleteZoneOpen}>
-          <DialogContent
-            className="sm:max-w-md rounded-2xl"
-            style={{
-              backgroundColor: 'var(--card)',
-              borderColor: 'var(--border)',
-              color: 'var(--foreground)',
-            }}
-          >
-            <DialogHeader>
-              <div className="flex items-center gap-3">
-                <div
-                  className="w-10 h-10 rounded-full flex items-center justify-center shrink-0"
-                  style={{ backgroundColor: 'rgba(220, 38, 38, 0.12)', color: 'var(--destructive)' }}
-                >
-                  <AlertTriangle className="w-5 h-5" />
-                </div>
-                <div>
-                  <DialogTitle className="text-base font-bold" style={{ color: 'var(--foreground)' }}>
-                    Excluir Zona de Frete
-                  </DialogTitle>
-                  <DialogDescription className="text-xs text-muted-foreground">
-                    Esta ação removerá a regra de entrega.
-                  </DialogDescription>
-                </div>
-              </div>
-            </DialogHeader>
-
-            <div className="py-2 text-sm" style={{ color: 'var(--foreground)' }}>
-              Tem certeza que deseja excluir a zona de frete <strong>{zoneToDelete?.name}</strong>?
-            </div>
-
-            <DialogFooter className="flex flex-col-reverse sm:flex-row gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsDeleteZoneOpen(false)}
-                disabled={deletingZoneId !== null}
-                className="px-4 py-2.5 rounded-xl border text-xs font-semibold transition-colors hover:opacity-80 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--background)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--foreground)',
-                }}
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDeleteZone}
-                disabled={deletingZoneId !== null}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold text-white transition-all hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--destructive)' }}
-              >
-                {deletingZoneId !== null ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Excluindo...</span>
-                  </>
-                ) : (
-                  <>
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Confirmar exclusão</span>
-                  </>
-                )}
-              </button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
 
         {/* Change Password Dialog */}
         <Dialog open={isPasswordModalOpen} onOpenChange={setIsPasswordModalOpen}>

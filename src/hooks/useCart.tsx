@@ -11,17 +11,18 @@ export interface CartProduct {
   image_url: string | null;
   stock_quantity: number;
   is_active: boolean;
-  selected_size?: string;
-  selected_price?: number;
+  selected_size?: string | undefined;
+  selected_price?: number | undefined;
 }
 
 export interface CartItemType {
   id: string;
   product_id: string;
+  variantId?: string | undefined;
   quantity: number;
   product: CartProduct;
-  selected_size?: string;
-  selected_price?: number;
+  selected_size?: string | undefined;
+  selected_price?: number | undefined;
 }
 
 export interface Cart {
@@ -32,11 +33,14 @@ export interface Cart {
 
 export interface BuyNowItem {
   productId: string;
+  variantId?: string | undefined;
   quantity: number;
   product: CartProduct;
-  selectedSize?: string;
-  selectedPrice?: number;
+  selectedSize?: string | undefined;
+  selectedPrice?: number | undefined;
 }
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface CartContextValue {
   cart: Cart | null;
@@ -58,7 +62,8 @@ export interface CartContextValue {
     quantity: number,
     productFallback?: Partial<CartProduct>,
     selectedSize?: string,
-    selectedPrice?: number
+    selectedPrice?: number,
+    variantId?: string
   ) => Promise<{ success: boolean; error?: string }>;
 }
 
@@ -109,9 +114,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
     async (
       productId: string,
       quantity: number = 1,
-      productFallback?: Partial<CartProduct>,
+      _productFallback?: Partial<CartProduct>,
       selectedSize?: string,
-      selectedPrice?: number
+      selectedPrice?: number,
+      variantId?: string
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         // Validate product from database
@@ -121,29 +127,58 @@ export function CartProvider({ children }: { children: ReactNode }) {
           .eq('id', productId)
           .single();
 
-        if (fetchErr || !product || !product.is_active || product.stock_quantity <= 0) {
+        if (fetchErr || !product || !product.is_active) {
           toast.error('Este produto não está disponível no momento.');
           return { success: false, error: 'Este produto não está disponível no momento.' };
         }
 
-        if (quantity > product.stock_quantity) {
+        const normalizedVariantId =
+          typeof variantId === 'string' && UUID_REGEX.test(variantId.trim())
+            ? variantId.trim()
+            : undefined;
+
+        let effectiveStock = product.stock_quantity;
+        let effectivePrice =
+          typeof selectedPrice === 'number' && selectedPrice > 0
+            ? selectedPrice
+            : Number(product.price);
+        let resolvedSizeLabel = selectedSize;
+
+        if (normalizedVariantId) {
+          const { data: variant, error: varErr } = await supabase
+            .from('product_variants')
+            .select('id, name, price, stock_quantity, is_active')
+            .eq('id', normalizedVariantId)
+            .eq('product_id', productId)
+            .single();
+
+          if (varErr || !variant || !variant.is_active || variant.stock_quantity <= 0) {
+            toast.error('Esta variação não está disponível no momento.');
+            return { success: false, error: 'Esta variação não está disponível no momento.' };
+          }
+
+          effectiveStock = variant.stock_quantity;
+          effectivePrice = Number(variant.price);
+          resolvedSizeLabel = variant.name || selectedSize;
+        } else if (effectiveStock <= 0) {
+          toast.error('Este produto não está disponível no momento.');
+          return { success: false, error: 'Este produto não está disponível no momento.' };
+        }
+
+        if (quantity > effectiveStock) {
           toast.error('Quantidade indisponível em estoque.');
           return { success: false, error: 'Quantidade indisponível em estoque.' };
         }
 
-        const effectivePrice =
-          typeof selectedPrice === 'number' && selectedPrice > 0
-            ? selectedPrice
-            : Number(product.price);
-
-        const displayName = selectedSize
-          ? `${product.name} (${selectedSize})`
+        const displayName = resolvedSizeLabel
+          ? `${product.name} (${resolvedSizeLabel})`
           : product.name;
 
         const item: BuyNowItem = {
           productId: product.id,
+          ...(normalizedVariantId !== undefined ? { variantId: normalizedVariantId } : {}),
           quantity,
-          selectedSize,
+          ...(resolvedSizeLabel !== undefined ? { selectedSize: resolvedSizeLabel } : {}),
           selectedPrice: effectivePrice,
           product: {
             id: product.id,
@@ -151,18 +186,18 @@ export function CartProvider({ children }: { children: ReactNode }) {
             slug: product.slug,
             price: effectivePrice,
             image_url: product.image_url,
-            stock_quantity: product.stock_quantity,
+            stock_quantity: effectiveStock,
             is_active: product.is_active,
-            selected_size: selectedSize,
+            ...(resolvedSizeLabel !== undefined ? { selected_size: resolvedSizeLabel } : {}),
             selected_price: effectivePrice,
           },
         };
 
         setBuyNow(item);
         return { success: true };
-      } catch (err: any) {
+      } catch (err: unknown) {
         console.error('[CART] startBuyNow error:', err);
-        const msg = err?.message || 'Erro ao preparar compra direta.';
+        const msg = err instanceof Error ? err.message : 'Erro ao preparar compra direta.';
         toast.error('Não foi possível preparar a compra. Tente novamente.');
         return { success: false, error: msg };
       }

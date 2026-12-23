@@ -29,6 +29,10 @@ export interface PrintReceiptData {
   payment_method?: string | null;
   subtotal: number;
   shipping_cost?: number | null;
+  shipping_distance_meters?: number | null;
+  shipping_distance_km?: number | null;
+  shipping_price_per_km?: number | null;
+  shipping_provider?: string | null;
   total: number;
   customer_name?: string | null;
   customer_phone?: string | null;
@@ -36,8 +40,8 @@ export interface PrintReceiptData {
   delivery_type?: string | null;
   pickup_address?: string | null;
   shipping_address?: PrintReceiptAddress | null;
-  items?: PrintReceiptItem[];
-  order_items?: PrintReceiptItem[];
+  items?: PrintReceiptItem[] | undefined;
+  order_items?: PrintReceiptItem[] | undefined;
   profile?: {
     name?: string | null;
     phone?: string | null;
@@ -52,6 +56,42 @@ export function formatCurrencyBRL(value: number | undefined | null): string {
     style: 'currency',
     currency: 'BRL',
   }).format(val);
+}
+
+export function formatDistanceKmBRL(
+  distanceKm: number | string | null | undefined,
+  distanceMeters?: number | string | null
+): string | null {
+  let kmValue: number | null = null;
+
+  if (distanceKm !== null && distanceKm !== undefined && distanceKm !== '') {
+    const parsed = Number(distanceKm);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      kmValue = parsed;
+    }
+  } else if (distanceMeters !== null && distanceMeters !== undefined && distanceMeters !== '') {
+    const parsedMeters = Number(distanceMeters);
+    if (Number.isFinite(parsedMeters) && parsedMeters >= 0) {
+      kmValue = parsedMeters / 1000;
+    }
+  }
+
+  if (kmValue === null) return null;
+
+  return `${new Intl.NumberFormat('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(kmValue)} km`;
+}
+
+export function getDeliveryModalityLabel(
+  deliveryType: string | null | undefined,
+  origin?: string | null
+): string {
+  if (origin === 'pos' || deliveryType === 'pickup') {
+    return 'Retirada no estabelecimento';
+  }
+  return 'Entrega';
 }
 
 export function formatDateTimeBRL(isoString: string | undefined | null): string {
@@ -161,8 +201,15 @@ export function generateReceipt80mmHtml(order: PrintReceiptData): string {
 
   const customerPhone = order.customer_phone || order.profile?.phone || null;
   const items = order.items || order.order_items || [];
-  const shippingCost = typeof order.shipping_cost === 'number' ? order.shipping_cost : 0;
+  const shippingCost =
+    typeof order.shipping_cost === 'number'
+      ? order.shipping_cost
+      : Number(order.shipping_cost ?? 0) || 0;
   const isPickup = order.delivery_type === 'pickup' || isPos;
+  const formattedDistance = !isPickup
+    ? formatDistanceKmBRL(order.shipping_distance_km, order.shipping_distance_meters)
+    : null;
+  const modalityLabel = getDeliveryModalityLabel(order.delivery_type, order.origin);
 
   const itemsHtml = items.map((item) => {
     const name = escapeHtml(item.product_name || item.name || 'Produto');
@@ -185,7 +232,7 @@ export function generateReceipt80mmHtml(order: PrintReceiptData): string {
   if (isPickup) {
     deliveryInfoHtml = `
       <div style="margin-top: 4px;">
-        <strong>Tipo:</strong> Retirada no estabelecimento
+        <strong>Modalidade:</strong> ${escapeHtml(modalityLabel)}
         ${order.pickup_address ? `<div style="font-size: 9.5px; color: #333;">${escapeHtml(order.pickup_address)}</div>` : ''}
       </div>
     `;
@@ -193,7 +240,8 @@ export function generateReceipt80mmHtml(order: PrintReceiptData): string {
     const addr = order.shipping_address;
     deliveryInfoHtml = `
       <div style="margin-top: 4px;">
-        <strong>Entrega em:</strong>
+        <strong>Modalidade:</strong> ${escapeHtml(modalityLabel)}${formattedDistance ? ` (${escapeHtml(formattedDistance)})` : ''}
+        <div style="margin-top: 2px;"><strong>Entrega em:</strong></div>
         <div style="font-size: 9.5px; color: #333; line-height: 1.25;">
           ${escapeHtml(addr.street)}, nº ${escapeHtml(addr.number)}${addr.complement ? ` (${escapeHtml(addr.complement)})` : ''}<br>
           ${escapeHtml(addr.neighborhood)} — ${escapeHtml(addr.city)}/${escapeHtml(addr.state)}<br>
@@ -204,7 +252,7 @@ export function generateReceipt80mmHtml(order: PrintReceiptData): string {
   } else {
     deliveryInfoHtml = `
       <div style="margin-top: 4px;">
-        <strong>Tipo:</strong> Entrega no endereço cadastrado
+        <strong>Modalidade:</strong> ${escapeHtml(modalityLabel)}${formattedDistance ? ` (${escapeHtml(formattedDistance)})` : ''}
       </div>
     `;
   }
@@ -367,9 +415,17 @@ export function generateReceipt80mmHtml(order: PrintReceiptData): string {
         <span>Subtotal:</span>
         <span>${formatCurrencyBRL(order.subtotal)}</span>
       </div>
+      ${
+        formattedDistance
+          ? `<div class="row">
+        <span>Distância (rota):</span>
+        <span>${escapeHtml(formattedDistance)}</span>
+      </div>`
+          : ''
+      }
       <div class="row">
         <span>Frete:</span>
-        <span>${shippingCost > 0 ? formatCurrencyBRL(shippingCost) : 'R$ 0,00'}</span>
+        <span>${shippingCost > 0 ? formatCurrencyBRL(shippingCost) : isPickup ? 'Grátis (R$ 0,00)' : 'R$ 0,00'}</span>
       </div>
       <div class="solid-divider"></div>
       <div class="row total-row">
@@ -424,8 +480,14 @@ export function generateOrderA4Html(order: PrintReceiptData): string {
 
   const customerPhone = order.customer_phone || order.profile?.phone || 'Não informado';
   const items = order.items || order.order_items || [];
-  const shippingCost = typeof order.shipping_cost === 'number' ? order.shipping_cost : 0;
+  const shippingCost =
+    typeof order.shipping_cost === 'number'
+      ? order.shipping_cost
+      : Number(order.shipping_cost ?? 0) || 0;
   const isPickup = order.delivery_type === 'pickup' || isPos;
+  const formattedDistance = !isPickup
+    ? formatDistanceKmBRL(order.shipping_distance_km, order.shipping_distance_meters)
+    : null;
 
   const itemsRowsHtml = items.map((item, idx) => {
     const name = escapeHtml(item.product_name || item.name || 'Produto');
@@ -629,7 +691,8 @@ export function generateOrderA4Html(order: PrintReceiptData): string {
       <div class="card">
         <div class="card-title">${isPickup ? 'Retirada no Estabelecimento' : 'Endereço de Entrega'}</div>
         <div style="font-size: 11.5px; line-height: 1.5;">
-          <div><strong>Tipo:</strong> ${isPickup ? 'RETIRADA NO BALCÃO' : 'ENTREGA'}</div>
+          <div><strong>Modalidade:</strong> ${isPickup ? 'RETIRADA NO BALCÃO' : 'ENTREGA'}</div>
+          ${formattedDistance ? `<div><strong>Distância (rota):</strong> ${escapeHtml(formattedDistance)}</div>` : ''}
           ${
             !isPickup && order.shipping_address
               ? `<div>
@@ -637,7 +700,9 @@ export function generateOrderA4Html(order: PrintReceiptData): string {
                   ${escapeHtml(order.shipping_address.neighborhood)} — ${escapeHtml(order.shipping_address.city)}/${escapeHtml(order.shipping_address.state)}<br>
                   CEP: ${escapeHtml(order.shipping_address.zip_code)}
                 </div>`
-              : `<div>${escapeHtml(order.pickup_address || 'Galpão Saturno Embalagens')}</div>`
+              : isPickup
+                ? `<div>${escapeHtml(order.pickup_address || 'Galpão Saturno Embalagens')}</div>`
+                : '<div>Endereço não especificado</div>'
           }
         </div>
       </div>
@@ -677,6 +742,14 @@ export function generateOrderA4Html(order: PrintReceiptData): string {
           <span>Subtotal:</span>
           <span>${formatCurrencyBRL(order.subtotal)}</span>
         </div>
+        ${
+          formattedDistance
+            ? `<div class="totals-row">
+          <span>Distância (rota):</span>
+          <span>${escapeHtml(formattedDistance)}</span>
+        </div>`
+            : ''
+        }
         <div class="totals-row">
           <span>Frete:</span>
           <span>${shippingCost > 0 ? formatCurrencyBRL(shippingCost) : 'Grátis (R$ 0,00)'}</span>

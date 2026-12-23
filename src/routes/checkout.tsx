@@ -5,6 +5,8 @@ import { Footer } from '@/components/customer/Footer';
 import { useAuth } from '@/hooks/useAuth';
 import { useCart, type CartItemType } from '@/hooks/useCart';
 import { supabase } from '@/integrations/supabase/client';
+import { formatDistanceKmBRL } from '@/lib/printReceipt';
+import type { RootRouteContext } from '@/routes/__root';
 import { toast } from 'sonner';
 import {
   Truck,
@@ -21,17 +23,24 @@ import {
   FileText,
   CreditCard,
   AlertCircle,
+  AlertTriangle,
   ExternalLink,
   ArrowLeft,
-  Smartphone,
   QrCode,
   Copy,
   RefreshCw,
+  Navigation,
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { Profile } from '@/types/auth';
-import type { User } from '@supabase/supabase-js';
-import { loadStripe, StripeElementsOptions } from '@stripe/stripe-js';
+import {
+  loadStripe,
+  type ConfirmPaymentData,
+  type StripeElementsOptions,
+  type StripeExpressCheckoutElementReadyEvent,
+  type StripeExpressCheckoutElementConfirmEvent,
+  type StripePaymentElementOptions,
+} from '@stripe/stripe-js';
 import { Elements, PaymentElement, ExpressCheckoutElement, useStripe, useElements } from '@stripe/react-stripe-js';
 
 // ── Stripe public key — safe to expose in the frontend ──────────────────────
@@ -48,12 +57,20 @@ const getStripe = () => {
   return stripePromise;
 };
 
+function getAuthFromRouteContext(context: unknown): RootRouteContext['auth'] | undefined {
+  if (typeof context === 'object' && context !== null && 'auth' in context) {
+    return (context as { auth?: RootRouteContext['auth'] }).auth;
+  }
+  return undefined;
+}
+
 export const Route = createFileRoute('/checkout')({
-  beforeLoad: async ({ context }: { context: any }) => {
-    if (!context.auth?.authReady) {
+  beforeLoad: async ({ context }) => {
+    const auth = getAuthFromRouteContext(context);
+    if (!auth?.authReady) {
       return;
     }
-    if (!context.auth?.user) {
+    if (!auth.user) {
       throw redirect({ to: '/login' });
     }
   },
@@ -89,6 +106,10 @@ interface CompletedOrderData {
   total: number;
   subtotal: number;
   shipping_cost: number;
+  shipping_distance_meters?: number | null;
+  shipping_distance_km?: number | null;
+  shipping_price_per_km?: number | null;
+  shipping_provider?: string | null;
   delivery_type: 'delivery' | 'pickup';
   payment_method: string;
   payment_status: string;
@@ -196,46 +217,49 @@ function getFirstAvailablePaymentMethod(cfg: PaymentSettingsConfig): PaymentMeth
   return null;
 }
 
-interface FreeShippingConfig {
-  enabled: boolean;
-  cost?: number;
-}
-
-interface ShippingZone {
-  id: string;
-  name: string;
-  min_distance_km: number;
-  max_distance_km: number | null;
-  price: number;
-  is_active: boolean;
+interface ShippingQuotePayload {
+  quote_id: string;
+  quote_expires_at: string;
+  distance_meters: number;
+  distance_km: number;
+  price_per_km: number;
+  shipping_cost: number;
+  provider: string;
+  reused?: boolean;
 }
 
 interface CalculatedShippingState {
   loading: boolean;
   available: boolean | null;
   shipping_cost: number | null;
-  region_label: string | null;
-  zone_id: string | null;
-  zone_name: string | null;
-  estimated_days_min: number | null;
-  estimated_days_max: number | null;
+  distance_meters: number | null;
+  distance_km: number | null;
+  price_per_km: number | null;
+  provider: string | null;
+  quote_id: string | null;
+  quote_expires_at: string | null;
+  reused: boolean;
   error: string | null;
+  error_code: string | null;
 }
 
 const INITIAL_CALCULATED_SHIPPING: CalculatedShippingState = {
   loading: false,
   available: null,
   shipping_cost: null,
-  region_label: null,
-  zone_id: null,
-  zone_name: null,
-  estimated_days_min: null,
-  estimated_days_max: null,
+  distance_meters: null,
+  distance_km: null,
+  price_per_km: null,
+  provider: null,
+  quote_id: null,
+  quote_expires_at: null,
+  reused: false,
   error: null,
+  error_code: null,
 };
 
 const DEFAULT_PICKUP_ADDRESS =
-  'R. Urupema, nº 150 - São Cosme de Baixo, Santa Luzia - MG, 33130-140';
+  'Rua Urupema, 150 - São Cosme de Baixo, Santa Luzia - MG, CEP 33130-140';
 
 const DEFAULT_DELIVERY_SETTINGS: DeliverySettingsConfig = {
   delivery_enabled: true,
@@ -244,7 +268,112 @@ const DEFAULT_DELIVERY_SETTINGS: DeliverySettingsConfig = {
   pickup_address: DEFAULT_PICKUP_ADDRESS,
 };
 
-const PICKUP_ADDRESS_TEXT = DEFAULT_PICKUP_ADDRESS;
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `idemp-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { name?: unknown; context?: unknown; message?: unknown };
+  if (errObj.name === 'AbortError') return true;
+  if (errObj.context && typeof errObj.context === 'object') {
+    const ctx = errObj.context as { name?: unknown };
+    if (ctx.name === 'AbortError') return true;
+  }
+  if (typeof errObj.message === 'string' && errObj.message.toLowerCase().includes('abort')) {
+    return true;
+  }
+  return false;
+}
+
+interface ParsedEdgeError {
+  status: number | null;
+  code: string | null;
+  message: string | null;
+  reason: string | null;
+  quote: ShippingQuotePayload | null;
+}
+
+async function parseEdgeFunctionError(
+  error: unknown,
+  response?: Response
+): Promise<ParsedEdgeError> {
+  const errContext =
+    error && typeof error === 'object' && 'context' in error
+      ? (error as { context?: unknown }).context
+      : undefined;
+  const targetResponse =
+    response ?? (errContext instanceof Response ? errContext : undefined);
+
+  const status = targetResponse ? targetResponse.status : null;
+  let body: Record<string, unknown> | null = null;
+
+  if (targetResponse) {
+    try {
+      const parsed: unknown = await targetResponse.clone().json();
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        body = parsed as Record<string, unknown>;
+      }
+    } catch {
+      body = null;
+    }
+  }
+
+  const code = typeof body?.['code'] === 'string' ? body['code'] : null;
+  const reason = typeof body?.['reason'] === 'string' ? body['reason'] : null;
+  const bodyError = typeof body?.['error'] === 'string' ? body['error'] : null;
+  const bodyDetails = typeof body?.['details'] === 'string' ? body['details'] : null;
+  const fallbackMsg = error instanceof Error ? error.message : null;
+
+  let quote: ShippingQuotePayload | null = null;
+  const rawQuote = body?.['quote'];
+  if (rawQuote && typeof rawQuote === 'object' && !Array.isArray(rawQuote)) {
+    const q = rawQuote as Record<string, unknown>;
+    if (
+      typeof q['quote_id'] === 'string' &&
+      typeof q['quote_expires_at'] === 'string' &&
+      q['shipping_cost'] !== undefined &&
+      q['distance_meters'] !== undefined &&
+      q['distance_km'] !== undefined
+    ) {
+      quote = {
+        quote_id: q['quote_id'],
+        quote_expires_at: q['quote_expires_at'],
+        distance_meters: Number(q['distance_meters']),
+        distance_km: Number(q['distance_km']),
+        price_per_km: Number(q['price_per_km'] ?? 1.7),
+        shipping_cost: Number(q['shipping_cost']),
+        provider: typeof q['provider'] === 'string' ? q['provider'] : 'tomtom',
+        ...(typeof q['reused'] === 'boolean' ? { reused: q['reused'] } : {}),
+      };
+    }
+  }
+
+  return {
+    status,
+    code,
+    message: bodyError || bodyDetails || fallbackMsg,
+    reason,
+    quote,
+  };
+}
+
+function formatQuoteExpiryClock(iso: string | null): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatCountdownMMSS(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 // ── Brand Icons ─────────────────────────────────────────────────────────────
 
@@ -281,20 +410,23 @@ interface StripePaymentFormProps {
  * Maps technical Stripe.js errors and decline codes into secure, user-friendly messages
  * and logs non-sensitive diagnostics without logging full card numbers, CVC or secrets.
  */
-function formatStripeError(error: any): string {
+function formatStripeError(error: unknown): string {
+  const errObj =
+    typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : {};
+
   // Safe diagnostic log without sensitive data
   console.error('[STRIPE-CONFIRM-ERROR]', {
-    type: error?.type,
-    code: error?.code,
-    decline_code: error?.decline_code,
-    param: error?.param,
-    message: error?.message,
+    type: errObj['type'],
+    code: errObj['code'],
+    decline_code: errObj['decline_code'],
+    param: errObj['param'],
+    message: errObj['message'],
   });
 
-  const rawMessage = error?.message || '';
+  const rawMessage = typeof errObj['message'] === 'string' ? errObj['message'] : '';
   const lowerMsg = rawMessage.toLowerCase();
-  const declineCode = error?.decline_code || '';
-  const code = error?.code || '';
+  const declineCode = typeof errObj['decline_code'] === 'string' ? errObj['decline_code'] : '';
+  const code = typeof errObj['code'] === 'string' ? errObj['code'] : '';
 
   // 1. Boleto specific CNPJ validation
   if (
@@ -374,40 +506,59 @@ function StripePaymentForm({
 
   const buildBillingDetails = useCallback(() => {
     const shippingAddress = stripePaymentState.orderData?.shipping_address;
-    const details: Record<string, any> = {};
+    const details: {
+      name?: string;
+      email?: string;
+      phone?: string;
+      address?: {
+        country: string;
+        line1?: string;
+        line2?: string;
+        city?: string;
+        state?: string;
+        postal_code?: string;
+      };
+    } = {};
 
     if (customerProfile?.name) {
-      details['name'] = customerProfile.name;
+      details.name = customerProfile.name;
     }
     if (customerUser?.email) {
-      details['email'] = customerUser.email;
+      details.email = customerUser.email;
     }
     if (customerProfile?.phone) {
-      details['phone'] = customerProfile.phone;
+      details.phone = customerProfile.phone;
     }
     if (shippingAddress) {
-      const addressObj: Record<string, string> = {
+      const addressObj: {
+        country: string;
+        line1?: string;
+        line2?: string;
+        city?: string;
+        state?: string;
+        postal_code?: string;
+      } = {
         country: 'BR',
       };
       if (shippingAddress.street) {
-        addressObj['line1'] = `${shippingAddress.street}${shippingAddress.number ? `, ${shippingAddress.number}` : ''}`;
+        addressObj.line1 = `${shippingAddress.street}${shippingAddress.number ? `, ${shippingAddress.number}` : ''}`;
       }
       const line2 = [shippingAddress.complement, shippingAddress.neighborhood]
         .filter(Boolean)
         .join(' - ');
       if (line2) {
-        addressObj['line2'] = line2;
+        addressObj.line2 = line2;
       }
       if (shippingAddress.city) {
-        addressObj['city'] = shippingAddress.city;
+        addressObj.city = shippingAddress.city;
       }
       if (shippingAddress.state) {
-        addressObj['state'] = shippingAddress.state;
+        addressObj.state = shippingAddress.state;
       }
       if (shippingAddress.zip_code) {
-        addressObj['postal_code'] = shippingAddress.zip_code;
+        addressObj.postal_code = shippingAddress.zip_code;
       }
-      details['address'] = addressObj;
+      details.address = addressObj;
     }
     return details;
   }, [
@@ -426,7 +577,7 @@ function StripePaymentForm({
 
     try {
       const billingDetails = buildBillingDetails();
-      const confirmParams: any = {
+      const confirmParams: Partial<ConfirmPaymentData> = {
         return_url: window.location.href,
       };
 
@@ -452,7 +603,17 @@ function StripePaymentForm({
       if (paymentIntent) {
         // Check if this is a boleto payment (status = requires_action, next_action = display_boleto_details)
         if (paymentIntent.status === 'requires_action') {
-          const nextAction = (paymentIntent as any).next_action;
+          const piRecord = paymentIntent as unknown as {
+            next_action?: {
+              type?: string;
+              display_boleto_details?: {
+                boleto_pdf?: string | null;
+                pdf?: string | null;
+                hosted_voucher_url?: string | null;
+              };
+            };
+          };
+          const nextAction = piRecord.next_action;
           if (nextAction?.type === 'display_boleto_details') {
             const boleto = nextAction.display_boleto_details;
             const pdfUrl = boleto?.boleto_pdf || boleto?.pdf || null;
@@ -474,7 +635,7 @@ function StripePaymentForm({
           );
         }
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       const errorMsg = formatStripeError(err);
       setPaymentError(errorMsg);
       toast.error(errorMsg);
@@ -484,14 +645,14 @@ function StripePaymentForm({
   };
 
   // Express Checkout handler for Apple Pay & Google Pay
-  const handleExpressConfirm = async (_event: any) => {
+  const handleExpressConfirm = async (_event: StripeExpressCheckoutElementConfirmEvent) => {
     if (!stripe || !elements) return;
     setIsSubmitting(true);
     setPaymentError(null);
 
     try {
       const billingDetails = buildBillingDetails();
-      const confirmParams: any = {
+      const confirmParams: Partial<ConfirmPaymentData> = {
         return_url: window.location.href,
       };
 
@@ -523,7 +684,7 @@ function StripePaymentForm({
           toast.info('Seu pagamento está sendo processado.');
         }
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       const errorMsg = formatStripeError(err);
       setPaymentError(errorMsg);
       toast.error(errorMsg);
@@ -532,7 +693,7 @@ function StripePaymentForm({
     }
   };
 
-  const handleExpressReady = (event: any) => {
+  const handleExpressReady = (event: StripeExpressCheckoutElementReadyEvent) => {
     setPaymentReady(true);
     const methods = event?.availablePaymentMethods;
     if (selectedMethod === 'apple_pay') {
@@ -565,11 +726,11 @@ function StripePaymentForm({
   }, [selectedMethod]);
 
   // Tailored PaymentElement options based on the chosen individual method (Card or Boleto)
-  const paymentElementOptions = useMemo(() => {
+  const paymentElementOptions = useMemo((): StripePaymentElementOptions => {
     const billingDetails = buildBillingDetails();
 
     if (selectedMethod === 'card') {
-      const options: any = {
+      const options: StripePaymentElementOptions = {
         layout: 'tabs',
         paymentMethodOrder: ['card'],
         wallets: {
@@ -586,7 +747,7 @@ function StripePaymentForm({
     }
 
     if (selectedMethod === 'boleto') {
-      const options: any = {
+      const options: StripePaymentElementOptions = {
         layout: 'tabs',
         paymentMethodOrder: ['boleto'],
         wallets: {
@@ -1151,6 +1312,21 @@ function AbacatePixPaymentScreen({
               <span>Subtotal</span>
               <span>{formatBRL(pixState.orderData.subtotal)}</span>
             </div>
+            {pixState.orderData.delivery_type === 'delivery' &&
+              (() => {
+                const distLabel = formatDistanceKmBRL(
+                  pixState.orderData.shipping_distance_km,
+                  pixState.orderData.shipping_distance_meters
+                );
+                return distLabel ? (
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>Distância (rota)</span>
+                    <span className="font-medium" style={{ color: 'var(--foreground)' }}>
+                      {distLabel}
+                    </span>
+                  </div>
+                ) : null;
+              })()}
             <div className="flex justify-between text-muted-foreground">
               <span>{pixState.orderData.delivery_type === 'pickup' ? 'Retirada' : 'Entrega'}</span>
               {pixState.orderData.shipping_cost === 0 ? (
@@ -1204,7 +1380,7 @@ function AbacatePixPaymentScreen({
 
 export function CheckoutPage() {
   const { authReady, user, profile } = useAuth();
-  const { cart, loading: cartLoading, clearCart, getSubtotal, buyNowItem, clearBuyNow } = useCart();
+  const { cart, loading: cartLoading, clearCart, buyNowItem, clearBuyNow } = useCart();
   const navigate = useNavigate();
 
   const isDirectPurchase = Boolean(buyNowItem?.productId && buyNowItem?.product);
@@ -1215,6 +1391,7 @@ export function CheckoutPage() {
         {
           id: `buy-now-${buyNowItem.productId}`,
           product_id: buyNowItem.productId,
+          ...(buyNowItem.variantId !== undefined ? { variantId: buyNowItem.variantId } : {}),
           quantity: buyNowItem.quantity,
           product: buyNowItem.product,
           selected_size: buyNowItem.selectedSize,
@@ -1237,10 +1414,8 @@ export function CheckoutPage() {
   const [loadingAddresses, setLoadingAddresses] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Store delivery settings & shipping zones
+  // Store delivery settings
   const [deliveryConfig, setDeliveryConfig] = useState<DeliverySettingsConfig>(DEFAULT_DELIVERY_SETTINGS);
-  const [freeShippingConfig, setFreeShippingConfig] = useState<FreeShippingConfig>({ enabled: false, cost: 0 });
-  const [shippingZones, setShippingZones] = useState<ShippingZone[]>([]);
   const [loadingSettings, setLoadingSettings] = useState(true);
 
   // Auto-select first available payment method whenever paymentConfig changes or current method is disabled
@@ -1253,8 +1428,17 @@ export function CheckoutPage() {
     });
   }, [paymentConfig]);
 
-  // Dynamic Shipping RPC State
+  // Dynamic Shipping Edge Function State & Race-Condition Refs
   const [calculatedShipping, setCalculatedShipping] = useState<CalculatedShippingState>(INITIAL_CALCULATED_SHIPPING);
+  const [shippingChangedNotice, setShippingChangedNotice] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const shippingRequestSeqRef = useRef<number>(0);
+  const shippingAbortControllerRef = useRef<AbortController | null>(null);
+  const inFlightAddressIdRef = useRef<string | null>(null);
+  const selectedAddressIdRef = useRef<string>(selectedAddressId);
+  const deliveryTypeRef = useRef<'delivery' | 'pickup'>(deliveryType);
+  selectedAddressIdRef.current = selectedAddressId;
+  deliveryTypeRef.current = deliveryType;
 
   // New address modal
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
@@ -1271,93 +1455,219 @@ export function CheckoutPage() {
     is_default: false,
   });
 
-  // Flow states
+  // Flow states & synchronous double-click lock
+  const isSubmittingRef = useRef<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [completedOrder, setCompletedOrder] = useState<CompletedOrderData | null>(null);
   const [stripePaymentState, setStripePaymentState] = useState<StripePaymentState | null>(null);
   const [abacatePixState, setAbacatePixState] = useState<AbacatePixPaymentState | null>(null);
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
   const [pendingOrderData, setPendingOrderData] = useState<CompletedOrderData | null>(null);
+  const pendingOrderNonPaymentSigRef = useRef<string>('');
 
   // Stripe confirmation state
   const pollingRef = useRef<number | null>(null);
 
-  // ── Fetch store delivery settings & active shipping zones ─────────────────
+  // Deterministic purchase intent signatures for idempotency key lifecycle
+  const itemsSignature = useMemo(() => {
+    return checkoutItems
+      .map((item) => `${item.product_id}:${item.variantId ?? ''}:${item.quantity}`)
+      .sort()
+      .join('|');
+  }, [checkoutItems]);
+
+  const nonPaymentIntentSignature = useMemo(() => {
+    return JSON.stringify({
+      items: itemsSignature,
+      deliveryType,
+      addressId: deliveryType === 'delivery' ? selectedAddressId : '',
+      note: customerNote.trim(),
+      quoteId: deliveryType === 'delivery' ? (calculatedShipping.quote_id ?? '') : '',
+    });
+  }, [itemsSignature, deliveryType, selectedAddressId, customerNote, calculatedShipping.quote_id]);
+
+  const fullIntentSignature = useMemo(() => {
+    return JSON.stringify({
+      nonPayment: nonPaymentIntentSignature,
+      paymentMethod,
+    });
+  }, [nonPaymentIntentSignature, paymentMethod]);
+
+  const idempotencyStateRef = useRef<{ signature: string; key: string }>({
+    signature: '',
+    key: generateIdempotencyKey(),
+  });
+
+  const rotateIdempotencyKey = useCallback((nextSignature = '') => {
+    const newKey = generateIdempotencyKey();
+    idempotencyStateRef.current = { signature: nextSignature, key: newKey };
+    return newKey;
+  }, []);
+
+  useEffect(() => {
+    if (idempotencyStateRef.current.signature !== fullIntentSignature) {
+      idempotencyStateRef.current = {
+        signature: fullIntentSignature,
+        key: generateIdempotencyKey(),
+      };
+    }
+  }, [fullIntentSignature]);
+
+  useEffect(() => {
+    if (
+      pendingOrderId &&
+      pendingOrderNonPaymentSigRef.current &&
+      pendingOrderNonPaymentSigRef.current !== nonPaymentIntentSignature
+    ) {
+      setPendingOrderId(null);
+      setPendingOrderData(null);
+      pendingOrderNonPaymentSigRef.current = '';
+    }
+  }, [pendingOrderId, nonPaymentIntentSignature]);
+
+  // Quote expiration countdown ticker
+  useEffect(() => {
+    if (
+      deliveryType !== 'delivery' ||
+      calculatedShipping.available !== true ||
+      !calculatedShipping.quote_expires_at
+    ) {
+      return;
+    }
+
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [deliveryType, calculatedShipping.available, calculatedShipping.quote_expires_at]);
+
+  const quoteExpiresAtMs = useMemo(() => {
+    if (!calculatedShipping.quote_expires_at) return NaN;
+    return new Date(calculatedShipping.quote_expires_at).getTime();
+  }, [calculatedShipping.quote_expires_at]);
+
+  const quoteRemainingSeconds = useMemo(() => {
+    if (!Number.isFinite(quoteExpiresAtMs)) return 0;
+    return Math.max(0, Math.floor((quoteExpiresAtMs - nowMs) / 1000));
+  }, [quoteExpiresAtMs, nowMs]);
+
+  const isQuoteExpired = useMemo(() => {
+    if (deliveryType !== 'delivery') return false;
+    if (calculatedShipping.loading) return false;
+    if (calculatedShipping.available !== true) return false;
+    if (!calculatedShipping.quote_id || !Number.isFinite(quoteExpiresAtMs)) return true;
+    return quoteRemainingSeconds <= 0;
+  }, [
+    deliveryType,
+    calculatedShipping.loading,
+    calculatedShipping.available,
+    calculatedShipping.quote_id,
+    quoteExpiresAtMs,
+    quoteRemainingSeconds,
+  ]);
+
+  // ── Fetch store delivery & payment settings ──────────────────────────────
   const fetchStoreSettings = useCallback(async () => {
     try {
       setLoadingSettings(true);
-      const [settingsRes, zonesRes] = await Promise.all([
-        supabase.from('settings').select('*'),
-        supabase.from('shipping_zones').select('*').eq('is_active', true).order('min_distance_km', { ascending: true }),
-      ]);
+      const settingsRes = await supabase.from('settings').select('*');
 
       if (settingsRes.error) {
         throw settingsRes.error;
       }
 
-      if (zonesRes.data) {
-        setShippingZones((zonesRes.data as ShippingZone[]) || []);
-      }
-
       if (settingsRes.data && settingsRes.data.length > 0) {
-        const settingsMap = new Map<string, any>();
+        const settingsMap = new Map<string, Record<string, unknown> | string>();
         settingsRes.data.forEach((row) => {
-          settingsMap.set(row.key, row.value);
+          if (typeof row.value === 'string') {
+            settingsMap.set(row.key, row.value);
+          } else if (row.value && typeof row.value === 'object' && !Array.isArray(row.value)) {
+            settingsMap.set(row.key, row.value as Record<string, unknown>);
+          }
         });
 
         // 1. Delivery settings
-        const savedDelivery = settingsMap.get('delivery_settings');
-        const legacyFreeShipping = settingsMap.get('free_shipping');
+        const savedDeliveryRaw = settingsMap.get('delivery_settings');
+        const savedDelivery =
+          savedDeliveryRaw && typeof savedDeliveryRaw === 'object' ? savedDeliveryRaw : null;
         const legacyPickup = settingsMap.get('pickup_address');
 
         let deliveryEnabled = true;
         let pickupEnabled = true;
-        let shippingCost = 0;
         let pickupAddress = DEFAULT_PICKUP_ADDRESS;
 
         if (savedDelivery) {
-          deliveryEnabled = savedDelivery.delivery_enabled ?? true;
-          pickupEnabled = savedDelivery.pickup_enabled ?? true;
-          shippingCost = typeof savedDelivery.shipping_cost === 'number' ? savedDelivery.shipping_cost : 0;
-          if (savedDelivery.pickup_address && typeof savedDelivery.pickup_address === 'string' && savedDelivery.pickup_address.trim()) {
-            pickupAddress = savedDelivery.pickup_address;
+          deliveryEnabled =
+            typeof savedDelivery['delivery_enabled'] === 'boolean'
+              ? savedDelivery['delivery_enabled']
+              : true;
+          pickupEnabled =
+            typeof savedDelivery['pickup_enabled'] === 'boolean'
+              ? savedDelivery['pickup_enabled']
+              : true;
+          if (
+            typeof savedDelivery['pickup_address'] === 'string' &&
+            savedDelivery['pickup_address'].trim()
+          ) {
+            pickupAddress = savedDelivery['pickup_address'].trim();
           }
         }
 
         if (legacyPickup) {
           if (typeof legacyPickup === 'string' && legacyPickup.trim()) {
-            pickupAddress = legacyPickup;
-          } else if (typeof legacyPickup === 'object' && legacyPickup?.street) {
-            pickupAddress = `${legacyPickup.street}, nº ${legacyPickup.number || ''} - ${legacyPickup.neighborhood || ''}, ${legacyPickup.city || ''} - ${legacyPickup.state || ''}, ${legacyPickup.zip_code || ''}`;
+            pickupAddress = legacyPickup.trim();
+          } else if (typeof legacyPickup === 'object') {
+            if (
+              typeof legacyPickup['formatted'] === 'string' &&
+              legacyPickup['formatted'].trim()
+            ) {
+              pickupAddress = legacyPickup['formatted'].trim();
+            } else if (typeof legacyPickup['street'] === 'string' && legacyPickup['street'].trim()) {
+              pickupAddress = `${legacyPickup['street']}, nº ${typeof legacyPickup['number'] === 'string' ? legacyPickup['number'] : ''} - ${typeof legacyPickup['neighborhood'] === 'string' ? legacyPickup['neighborhood'] : ''}, ${typeof legacyPickup['city'] === 'string' ? legacyPickup['city'] : ''} - ${typeof legacyPickup['state'] === 'string' ? legacyPickup['state'] : ''}, ${typeof legacyPickup['zip_code'] === 'string' ? legacyPickup['zip_code'] : ''}`;
+            }
           }
-        }
-
-        let freeShipping = { enabled: false, cost: shippingCost };
-        if (legacyFreeShipping) {
-          freeShipping = {
-            enabled: Boolean(legacyFreeShipping.enabled),
-            cost: typeof legacyFreeShipping.cost === 'number' ? legacyFreeShipping.cost : shippingCost,
-          };
         }
 
         setDeliveryConfig({
           delivery_enabled: deliveryEnabled,
           pickup_enabled: pickupEnabled,
-          shipping_cost: shippingCost,
+          shipping_cost: 0,
           pickup_address: pickupAddress,
         });
 
-        setFreeShippingConfig(freeShipping);
-
         // 2. Payment methods settings
-        const savedPayments = settingsMap.get('payment_methods');
+        const savedPaymentsRaw = settingsMap.get('payment_methods');
+        const savedPayments =
+          savedPaymentsRaw && typeof savedPaymentsRaw === 'object' ? savedPaymentsRaw : null;
         const paymentCfg: PaymentSettingsConfig = {
-          pix_enabled: savedPayments?.pix_enabled ?? true,
-          card_enabled: savedPayments?.card_enabled ?? true,
-          apple_pay_enabled: savedPayments?.apple_pay_enabled ?? true,
-          google_pay_enabled: savedPayments?.google_pay_enabled ?? true,
-          boleto_enabled: savedPayments?.boleto_enabled ?? true,
-          cash_on_delivery_enabled: savedPayments?.cash_on_delivery_enabled ?? true,
+          pix_enabled:
+            typeof savedPayments?.['pix_enabled'] === 'boolean'
+              ? savedPayments['pix_enabled']
+              : true,
+          card_enabled:
+            typeof savedPayments?.['card_enabled'] === 'boolean'
+              ? savedPayments['card_enabled']
+              : true,
+          apple_pay_enabled:
+            typeof savedPayments?.['apple_pay_enabled'] === 'boolean'
+              ? savedPayments['apple_pay_enabled']
+              : true,
+          google_pay_enabled:
+            typeof savedPayments?.['google_pay_enabled'] === 'boolean'
+              ? savedPayments['google_pay_enabled']
+              : true,
+          boleto_enabled:
+            typeof savedPayments?.['boleto_enabled'] === 'boolean'
+              ? savedPayments['boleto_enabled']
+              : true,
+          cash_on_delivery_enabled:
+            typeof savedPayments?.['cash_on_delivery_enabled'] === 'boolean'
+              ? savedPayments['cash_on_delivery_enabled']
+              : true,
         };
         setPaymentConfig(paymentCfg);
 
@@ -1409,7 +1719,6 @@ export function CheckoutPage() {
       }
     } catch (err) {
       console.error('[CHECKOUT] Erro ao carregar endereços:', err);
-      // Non-critical if user just has no address yet, but log it
     } finally {
       setLoadingAddresses(false);
     }
@@ -1419,88 +1728,238 @@ export function CheckoutPage() {
     fetchAddresses();
   }, [fetchAddresses]);
 
-  // ── Fetch shipping cost via secure RPC ─────────────────────────────────────
-  const fetchShippingForAddress = useCallback(async (addressId: string) => {
-    if (!addressId || deliveryType === 'pickup') {
-      setCalculatedShipping({
-        loading: false,
-        available: null,
-        shipping_cost: 0,
-        region_label: null,
-        zone_id: null,
-        zone_name: null,
-        estimated_days_min: null,
-        estimated_days_max: null,
-        error: null,
-      });
-      return;
-    }
-
-    try {
-      setCalculatedShipping((prev) => ({ ...prev, loading: true, error: null }));
-      const { data, error } = await supabase.rpc('calculate_order_shipping', {
-        p_address_id: addressId,
-      });
-
-      if (error) {
-        throw error;
+  // ── Calculate shipping via Edge Function 'calculate-shipping' ──────────────
+  const fetchShippingForAddress = useCallback(
+    async (addressId: string, options?: { force?: boolean }) => {
+      if (!addressId || deliveryTypeRef.current === 'pickup') {
+        shippingAbortControllerRef.current?.abort();
+        shippingAbortControllerRef.current = null;
+        inFlightAddressIdRef.current = null;
+        setCalculatedShipping({
+          loading: false,
+          available: deliveryTypeRef.current === 'pickup' ? true : null,
+          shipping_cost: 0,
+          distance_meters: null,
+          distance_km: null,
+          price_per_km: null,
+          provider: deliveryTypeRef.current === 'pickup' ? 'pickup' : null,
+          quote_id: null,
+          quote_expires_at: null,
+          reused: false,
+          error: null,
+          error_code: null,
+        });
+        return;
       }
 
-      const res = data as {
-        available: boolean;
-        shipping_cost: number | null;
-        region_label: string | null;
-        zone_id: string | null;
-        zone_name: string | null;
-        estimated_days_min: number | null;
-        estimated_days_max: number | null;
-        zip_code?: string;
-      };
+      if (!options?.force && inFlightAddressIdRef.current === addressId) {
+        return;
+      }
 
+      shippingAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      shippingAbortControllerRef.current = controller;
+      const requestSeq = ++shippingRequestSeqRef.current;
+      inFlightAddressIdRef.current = addressId;
+
+      setShippingChangedNotice(null);
       setCalculatedShipping({
-        loading: false,
-        available: res.available,
-        shipping_cost: res.shipping_cost,
-        region_label: res.region_label,
-        zone_id: res.zone_id,
-        zone_name: res.zone_name,
-        estimated_days_min: res.estimated_days_min,
-        estimated_days_max: res.estimated_days_max,
-        error: null,
-      });
-    } catch (err: any) {
-      console.error('[CHECKOUT] Erro ao calcular frete por CEP:', err);
-      setCalculatedShipping({
-        loading: false,
-        available: false,
+        loading: true,
+        available: null,
         shipping_cost: null,
-        region_label: null,
-        zone_id: null,
-        zone_name: null,
-        estimated_days_min: null,
-        estimated_days_max: null,
-        error: 'Não foi possível calcular o frete para este endereço. Tente novamente.',
+        distance_meters: null,
+        distance_km: null,
+        price_per_km: null,
+        provider: null,
+        quote_id: null,
+        quote_expires_at: null,
+        reused: false,
+        error: null,
+        error_code: null,
       });
-    }
-  }, [deliveryType]);
+
+      const isCurrentRequest = (): boolean =>
+        !controller.signal.aborted &&
+        requestSeq === shippingRequestSeqRef.current &&
+        selectedAddressIdRef.current === addressId &&
+        deliveryTypeRef.current === 'delivery';
+
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData?.session?.access_token;
+
+        if (!isCurrentRequest()) return;
+
+        if (!accessToken) {
+          setCalculatedShipping({
+            loading: false,
+            available: false,
+            shipping_cost: null,
+            distance_meters: null,
+            distance_km: null,
+            price_per_km: null,
+            provider: null,
+            quote_id: null,
+            quote_expires_at: null,
+            reused: false,
+            error: 'Sua sessão expirou. Faça login novamente para calcular o frete.',
+            error_code: 'UNAUTHORIZED',
+          });
+          return;
+        }
+
+        const { data, error, response } = await supabase.functions.invoke<Record<string, unknown>>(
+          'calculate-shipping',
+          {
+            body: { address_id: addressId },
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: controller.signal,
+          }
+        );
+
+        if (!isCurrentRequest()) return;
+
+        if (error) {
+          if (isAbortError(error)) return;
+          const parsedErr = await parseEdgeFunctionError(error, response);
+          if (!isCurrentRequest()) return;
+
+          const errCode = parsedErr.code;
+          let friendlyError =
+            parsedErr.message ||
+            'Não foi possível calcular o frete para este endereço. Tente novamente.';
+
+          if (parsedErr.status === 422 && errCode === 'ADDRESS_NOT_FOUND') {
+            friendlyError =
+              parsedErr.message ||
+              'Não foi possível localizar o endereço com precisão. Confira a rua, o número, o bairro e o CEP e tente novamente.';
+          }
+
+          setCalculatedShipping({
+            loading: false,
+            available: false,
+            shipping_cost: null,
+            distance_meters: null,
+            distance_km: null,
+            price_per_km: null,
+            provider: null,
+            quote_id: null,
+            quote_expires_at: null,
+            reused: false,
+            error: friendlyError,
+            error_code: errCode ?? (parsedErr.status === 422 ? 'ADDRESS_NOT_FOUND' : 'SHIPPING_ERROR'),
+          });
+          return;
+        }
+
+        if (
+          !data ||
+          data['available'] !== true ||
+          typeof data['quote_id'] !== 'string' ||
+          typeof data['quote_expires_at'] !== 'string'
+        ) {
+          setCalculatedShipping({
+            loading: false,
+            available: false,
+            shipping_cost: null,
+            distance_meters: null,
+            distance_km: null,
+            price_per_km: null,
+            provider: null,
+            quote_id: null,
+            quote_expires_at: null,
+            reused: false,
+            error: 'Não foi possível validar a cotação de frete retornada pelo servidor.',
+            error_code: 'INVALID_QUOTE_RESPONSE',
+          });
+          return;
+        }
+
+        setCalculatedShipping({
+          loading: false,
+          available: true,
+          shipping_cost: Number(data['shipping_cost'] ?? 0),
+          distance_meters: Number(data['distance_meters'] ?? 0),
+          distance_km: Number(data['distance_km'] ?? 0),
+          price_per_km: Number(data['price_per_km'] ?? 1.7),
+          provider: typeof data['provider'] === 'string' ? data['provider'] : null,
+          quote_id: data['quote_id'],
+          quote_expires_at: data['quote_expires_at'],
+          reused: Boolean(data['reused']),
+          error: null,
+          error_code: null,
+        });
+      } catch (err: unknown) {
+        if (isAbortError(err) || !isCurrentRequest()) return;
+        console.error('[CHECKOUT] Erro ao calcular frete por km:', err);
+        setCalculatedShipping({
+          loading: false,
+          available: false,
+          shipping_cost: null,
+          distance_meters: null,
+          distance_km: null,
+          price_per_km: null,
+          provider: null,
+          quote_id: null,
+          quote_expires_at: null,
+          reused: false,
+          error: 'Não foi possível calcular o frete para este endereço. Tente novamente.',
+          error_code: 'SHIPPING_NETWORK_ERROR',
+        });
+      } finally {
+        if (requestSeq === shippingRequestSeqRef.current) {
+          if (inFlightAddressIdRef.current === addressId) {
+            inFlightAddressIdRef.current = null;
+          }
+          if (shippingAbortControllerRef.current === controller) {
+            shippingAbortControllerRef.current = null;
+          }
+        }
+      }
+    },
+    []
+  );
 
   useEffect(() => {
-    if (deliveryType === 'delivery' && selectedAddressId) {
-      fetchShippingForAddress(selectedAddressId);
-    } else if (deliveryType === 'pickup') {
+    if (deliveryType === 'pickup') {
+      shippingRequestSeqRef.current += 1;
+      shippingAbortControllerRef.current?.abort();
+      shippingAbortControllerRef.current = null;
+      inFlightAddressIdRef.current = null;
+      setShippingChangedNotice(null);
       setCalculatedShipping({
         loading: false,
         available: true,
         shipping_cost: 0,
-        region_label: null,
-        zone_id: null,
-        zone_name: null,
-        estimated_days_min: null,
-        estimated_days_max: null,
+        distance_meters: null,
+        distance_km: null,
+        price_per_km: null,
+        provider: 'pickup',
+        quote_id: null,
+        quote_expires_at: null,
+        reused: false,
         error: null,
+        error_code: null,
       });
+      return;
     }
-  }, [deliveryType, selectedAddressId, fetchShippingForAddress]);
+
+    if (deliveryType === 'delivery' && deliveryConfig.delivery_enabled && selectedAddressId) {
+      void fetchShippingForAddress(selectedAddressId);
+    } else if (deliveryType === 'delivery' && !selectedAddressId) {
+      shippingRequestSeqRef.current += 1;
+      shippingAbortControllerRef.current?.abort();
+      shippingAbortControllerRef.current = null;
+      inFlightAddressIdRef.current = null;
+      setCalculatedShipping(INITIAL_CALCULATED_SHIPPING);
+    }
+  }, [deliveryType, deliveryConfig.delivery_enabled, selectedAddressId, fetchShippingForAddress]);
+
+  useEffect(() => {
+    return () => {
+      shippingAbortControllerRef.current?.abort();
+    };
+  }, []);
 
   // In-page retry handler without reloading the browser
   const handleRetryAll = useCallback(() => {
@@ -1509,7 +1968,7 @@ export function CheckoutPage() {
     if (user) {
       fetchAddresses();
       if (selectedAddressId && deliveryType === 'delivery') {
-        fetchShippingForAddress(selectedAddressId);
+        void fetchShippingForAddress(selectedAddressId, { force: true });
       }
     }
   }, [fetchStoreSettings, fetchAddresses, user, selectedAddressId, deliveryType, fetchShippingForAddress]);
@@ -1532,8 +1991,8 @@ export function CheckoutPage() {
           filter: `id=eq.${orderId}`,
         },
         (payload) => {
-          const updated = payload.new as any;
-          if (updated && updated.payment_status === 'paid') {
+          const updated = payload.new as Record<string, unknown>;
+          if (updated && updated['payment_status'] === 'paid') {
             toast.success('Pagamento confirmado com sucesso!');
             setStripePaymentState((prev) => (prev ? { ...prev, isPaid: true } : null));
           }
@@ -1574,6 +2033,20 @@ export function CheckoutPage() {
 
     const orderId = abacatePixState.orderId;
 
+    const markPixPaid = () => {
+      toast.success('Pagamento PIX confirmado com sucesso!');
+      if (isDirectPurchase) {
+        clearBuyNow();
+      } else {
+        void clearCart();
+      }
+      setPendingOrderId(null);
+      setPendingOrderData(null);
+      pendingOrderNonPaymentSigRef.current = '';
+      rotateIdempotencyKey();
+      setAbacatePixState((prev) => (prev ? { ...prev, isPaid: true } : null));
+    };
+
     // Realtime subscription: fires as soon as the webhook updates the order
     const channel = supabase
       .channel(`abacate-pix-payment-${orderId}`)
@@ -1588,8 +2061,7 @@ export function CheckoutPage() {
         (payload) => {
           const updated = payload.new as Record<string, unknown>;
           if (updated && updated['payment_status'] === 'paid') {
-            toast.success('Pagamento PIX confirmado com sucesso!');
-            setAbacatePixState((prev) => (prev ? { ...prev, isPaid: true } : null));
+            markPixPaid();
           }
         }
       )
@@ -1605,8 +2077,7 @@ export function CheckoutPage() {
           .single();
 
         if (!error && data && data.payment_status === 'paid') {
-          toast.success('Pagamento PIX confirmado!');
-          setAbacatePixState((prev) => (prev ? { ...prev, isPaid: true } : null));
+          markPixPaid();
         }
       } catch (err) {
         console.warn('[CHECKOUT-PIX-POLLING] Erro ao checar status do pedido:', err);
@@ -1621,7 +2092,14 @@ export function CheckoutPage() {
       supabase.removeChannel(channel);
       clearInterval(interval);
     };
-  }, [abacatePixState?.orderId, abacatePixState?.isPaid]);
+  }, [
+    abacatePixState?.orderId,
+    abacatePixState?.isPaid,
+    isDirectPurchase,
+    clearBuyNow,
+    clearCart,
+    rotateIdempotencyKey,
+  ]);
 
   // ── CEP auto-fill ──────────────────────────────────────────────────────────
   const handleCepBlur = async () => {
@@ -1702,9 +2180,9 @@ export function CheckoutPage() {
         state: '',
         is_default: false,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[CHECKOUT] Erro ao salvar endereço:', err);
-      toast.error(err.message || 'Erro ao cadastrar endereço');
+      toast.error(err instanceof Error ? err.message : 'Erro ao cadastrar endereço');
     } finally {
       setSavingAddress(false);
     }
@@ -1745,8 +2223,10 @@ export function CheckoutPage() {
     }
     setPendingOrderId(null);
     setPendingOrderData(null);
+    pendingOrderNonPaymentSigRef.current = '';
+    rotateIdempotencyKey();
     setStripePaymentState((prev) => (prev ? { ...prev, isPaid: true } : null));
-  }, [isDirectPurchase, clearBuyNow, clearCart]);
+  }, [isDirectPurchase, clearBuyNow, clearCart, rotateIdempotencyKey]);
 
   // ── Boleto issued callback ─────────────────────────────────────────────────
   const handleBoletoIssued = useCallback(
@@ -1758,11 +2238,13 @@ export function CheckoutPage() {
       }
       setPendingOrderId(null);
       setPendingOrderData(null);
+      pendingOrderNonPaymentSigRef.current = '';
+      rotateIdempotencyKey();
       setStripePaymentState((prev) =>
         prev ? { ...prev, boletoPdfUrl: pdfUrl, boletoHostedUrl: hostedUrl } : null
       );
     },
-    [isDirectPurchase, clearBuyNow, clearCart]
+    [isDirectPurchase, clearBuyNow, clearCart, rotateIdempotencyKey]
   );
 
   // ── Handle Change Method from Stripe screen ───────────────────────────────
@@ -1784,39 +2266,33 @@ export function CheckoutPage() {
     const session = await supabase.auth.getSession();
     const accessToken = session.data?.session?.access_token;
 
-    const { data: pixRes, error: pixErr } = await supabase.functions.invoke(
-      'create-abacate-pix',
-      {
+    const { data: pixRes, error: pixErr, response: pixResponse } =
+      await supabase.functions.invoke<{
+        success?: boolean;
+        error?: string;
+        data?: {
+          id?: string;
+          brCode?: string;
+          brCodeBase64?: string | null;
+          expiresAt?: string | null;
+        };
+      }>('create-abacate-pix', {
         body: {
           order_id: targetOrderId,
         },
         headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
-      }
-    );
+      });
 
-    if (pixErr || !pixRes?.success || !pixRes?.data?.brCode) {
+    const regeneratedBrCode = pixRes?.data?.brCode;
+    if (pixErr || !pixRes?.success || typeof regeneratedBrCode !== 'string' || !regeneratedBrCode) {
       console.error('[CHECKOUT] Erro ao regenerar PIX:', pixErr || pixRes?.error);
-      let errMsg = 'Não foi possível gerar novo PIX. Tente novamente.';
-      if (pixErr) {
-        try {
-          if ((pixErr as any).context && typeof (pixErr as any).context.json === 'function') {
-            const errBody = await (pixErr as any).context.json();
-            if (errBody?.error && typeof errBody.error === 'string') {
-              errMsg = errBody.error;
-            } else if (errBody?.details && typeof errBody.details === 'string') {
-              errMsg = `Erro PIX: ${errBody.details}`;
-            }
-          } else if (pixErr.message) {
-            errMsg = pixErr.message;
-          }
-        } catch {
-          if (pixErr.message) {
-            errMsg = pixErr.message;
-          }
-        }
-      } else if (pixRes?.error && typeof pixRes.error === 'string') {
-        errMsg = pixRes.error;
-      }
+      const parsedPixErr = pixErr
+        ? await parseEdgeFunctionError(pixErr, pixResponse)
+        : null;
+      const errMsg =
+        parsedPixErr?.message ||
+        pixRes?.error ||
+        'Não foi possível gerar novo PIX. Tente novamente.';
       toast.error(errMsg);
       return;
     }
@@ -1826,10 +2302,10 @@ export function CheckoutPage() {
       prev
         ? {
             ...prev,
-            pixId: pixData.id,
-            brCode: pixData.brCode,
-            qrCodeBase64: pixData.brCodeBase64 || null,
-            expiresAt: pixData.expiresAt || null,
+            pixId: typeof pixData?.id === 'string' ? pixData.id : prev.pixId,
+            brCode: regeneratedBrCode,
+            qrCodeBase64: pixData?.brCodeBase64 || null,
+            expiresAt: pixData?.expiresAt || null,
           }
         : null
     );
@@ -1859,8 +2335,8 @@ export function CheckoutPage() {
 
   // ── Finalize order handler ─────────────────────────────────────────────────
   const handleFinalizeOrder = async () => {
-    // 1. Double-click prevention
-    if (isSubmitting) return;
+    // 1. Synchronous double-click lock
+    if (isSubmittingRef.current || isSubmitting) return;
 
     if (!user) {
       toast.error('Faça login para finalizar o pedido');
@@ -1888,43 +2364,39 @@ export function CheckoutPage() {
       return;
     }
 
-    if (deliveryType === 'delivery' && !selectedAddressId) {
-      toast.error('Por favor, selecione ou cadastre um endereço de entrega.');
-      return;
+    if (deliveryType === 'delivery') {
+      if (!selectedAddressId) {
+        toast.error('Por favor, selecione ou cadastre um endereço de entrega.');
+        return;
+      }
+      if (calculatedShipping.loading) {
+        toast.info('Aguarde o cálculo do frete finalizar.');
+        return;
+      }
+      if (calculatedShipping.error || calculatedShipping.available !== true || !calculatedShipping.quote_id) {
+        toast.error('Calcule um frete válido para continuar.');
+        return;
+      }
+      const expiresAtMs = calculatedShipping.quote_expires_at
+        ? new Date(calculatedShipping.quote_expires_at).getTime()
+        : NaN;
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+        toast.warning('A cotação de frete expirou. Recalcule o frete para continuar.');
+        setNowMs(Date.now());
+        return;
+      }
     }
 
-    // Immediately start loading state BEFORE any asynchronous operation
+    // Acquire synchronous lock and loading state BEFORE any async work
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
+    setShippingChangedNotice(null);
 
     try {
-      // 1. REVALIDATE SETTINGS (PAYMENT METHODS & DELIVERY) DIRECTLY FROM DATABASE
-      const { data: dbSettings, error: settingsErr } = await supabase
-        .from('settings')
-        .select('*');
-
-      if (settingsErr) {
-        console.warn('[CHECKOUT] Aviso ao buscar settings no banco:', settingsErr.message);
-      }
-
-      const settingsMap = new Map<string, any>();
-      if (dbSettings && dbSettings.length > 0) {
-        dbSettings.forEach((row) => settingsMap.set(row.key, row.value));
-      }
-
-      // Live Payment Methods Validation
-      const livePaymentMethods = settingsMap.get('payment_methods');
-      const livePaymentConfig: PaymentSettingsConfig = {
-        pix_enabled: livePaymentMethods?.pix_enabled ?? true,
-        card_enabled: livePaymentMethods?.card_enabled ?? true,
-        apple_pay_enabled: livePaymentMethods?.apple_pay_enabled ?? true,
-        google_pay_enabled: livePaymentMethods?.google_pay_enabled ?? true,
-        boleto_enabled: livePaymentMethods?.boleto_enabled ?? true,
-        cash_on_delivery_enabled: livePaymentMethods?.cash_on_delivery_enabled ?? true,
-      };
-
-      if (!isPaymentMethodEnabled(paymentMethod, livePaymentConfig)) {
-        setPaymentConfig(livePaymentConfig);
-        throw new Error('A forma de pagamento selecionada foi desativada pela loja. Escolha outra forma de pagamento.');
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData?.session?.access_token;
+      if (!accessToken) {
+        throw new Error('Sua sessão expirou. Faça login novamente para finalizar o pedido.');
       }
 
       const dbPaymentMethod =
@@ -1935,244 +2407,240 @@ export function CheckoutPage() {
             : 'stripe_online';
       const paymentMethodLabel = getPaymentMethodDisplayLabel(paymentMethod);
 
-      let targetOrderId = pendingOrderId;
-      let completedOrderData = pendingOrderData;
-      let verifiedTotal = total;
+      let resolvedOrderId: string;
+      let resolvedOrderData: CompletedOrderData;
+      let resolvedTotal: number;
 
-      // If an order has not been created yet for this checkout session:
-      if (!targetOrderId || !completedOrderData) {
-        // 2. REVALIDATE STOCK & STATUS DIRECTLY FROM DATABASE
-        const productIds = checkoutItems.map((i) => i.product_id);
-        const { data: dbProducts, error: prodErr } = await supabase
-          .from('products')
-          .select('id, name, price, stock_quantity, is_active')
-          .in('id', productIds);
-
-        if (prodErr || !dbProducts) {
-          throw new Error('Não foi possível verificar a disponibilidade dos produtos.');
+      // Branch A: New order creation exclusively via Edge Function 'create-order'
+      if (!pendingOrderId || !pendingOrderData) {
+        if (idempotencyStateRef.current.signature !== fullIntentSignature) {
+          idempotencyStateRef.current = {
+            signature: fullIntentSignature,
+            key: generateIdempotencyKey(),
+          };
         }
+        const currentIdempotencyKey = idempotencyStateRef.current.key;
 
-        for (const item of checkoutItems) {
-          const liveProd = dbProducts.find((p) => p.id === item.product_id);
-          if (!liveProd || !liveProd.is_active) {
-            throw new Error(`O produto "${item.product?.name || 'Item'}" não está mais disponível.`);
-          }
-          if (liveProd.stock_quantity < item.quantity) {
-            throw new Error(
-              `Estoque insuficiente para "${liveProd.name}". Disponível: ${liveProd.stock_quantity}, solicitado: ${item.quantity}.`
-            );
-          }
-        }
-
-        // 3. REVALIDATE DELIVERY & COMPUTE LIVE SHIPPING VIA SECURE RPC
-        let verifiedShipping = 0;
-        let verifiedPickupAddress = deliveryConfig.pickup_address || DEFAULT_PICKUP_ADDRESS;
-
-        const liveDelivery = settingsMap.get('delivery_settings');
-        const livePickup = settingsMap.get('pickup_address');
-
-        const liveDeliveryEnabled = liveDelivery?.delivery_enabled ?? true;
-        const livePickupEnabled = liveDelivery?.pickup_enabled ?? true;
-
-        if (deliveryType === 'delivery' && !liveDeliveryEnabled) {
-          throw new Error('A opção de entrega foi desativada pela loja. Atualize a página.');
-        }
-        if (deliveryType === 'pickup' && !livePickupEnabled) {
-          throw new Error('A opção de retirada foi desativada pela loja. Atualize a página.');
-        }
-
-        if (livePickup && typeof livePickup === 'string' && livePickup.trim()) {
-          verifiedPickupAddress = livePickup;
-        } else if (liveDelivery?.pickup_address && typeof liveDelivery.pickup_address === 'string' && liveDelivery.pickup_address.trim()) {
-          verifiedPickupAddress = liveDelivery.pickup_address;
-        }
-
-        if (deliveryType === 'pickup') {
-          verifiedShipping = 0;
-        } else {
-          // CALL RPC calculate_order_shipping for fresh live revalidation before order creation
-          const { data: rpcData, error: rpcErr } = await supabase.rpc('calculate_order_shipping', {
-            p_address_id: selectedAddressId,
+        const { data: createOrderRes, error: createOrderErr, response: createOrderResponse } =
+          await supabase.functions.invoke<{
+            success?: boolean;
+            idempotent_replay?: boolean;
+            order?: {
+              id?: unknown;
+              created_at?: string;
+              subtotal?: number | string;
+              shipping_cost?: number | string;
+              total?: number | string;
+              delivery_type?: string;
+              payment_method?: string;
+              payment_status?: string;
+              pickup_address?: string | null;
+              customer_note?: string | null;
+              shipping_distance_meters?: number | null;
+              shipping_distance_km?: number | string | null;
+              shipping_price_per_km?: number | string | null;
+              shipping_provider?: string | null;
+            };
+            items?: Array<{
+              product_name?: string;
+              product_price?: number | string;
+              quantity?: number;
+              total_price?: number | string;
+            }>;
+          }>('create-order', {
+            body: {
+              delivery_type: deliveryType,
+              shipping_address_id: deliveryType === 'delivery' ? selectedAddressId : null,
+              payment_method: paymentMethod,
+              items: checkoutItems.map((item) => ({
+                product_id: item.product_id,
+                variant_id: item.variantId ?? null,
+                quantity: item.quantity,
+              })),
+              shipping_quote_id:
+                deliveryType === 'delivery' ? calculatedShipping.quote_id : null,
+              idempotency_key: currentIdempotencyKey,
+              customer_note: customerNote.trim() || null,
+            },
+            headers: { Authorization: `Bearer ${accessToken}` },
           });
 
-          if (rpcErr) {
-            throw new Error('Não foi possível validar o frete para o endereço selecionado: ' + rpcErr.message);
-          }
+        if (createOrderErr) {
+          const parsedErr = await parseEdgeFunctionError(
+            createOrderErr,
+            createOrderResponse
+          );
 
-          const freshShipping = rpcData as {
-            available: boolean;
-            shipping_cost: number | null;
-            region_label: string | null;
-            zone_id: string | null;
-            zone_name: string | null;
-            estimated_days_min: number | null;
-            estimated_days_max: number | null;
-            zip_code?: string;
-          };
-
-          if (!freshShipping || !freshShipping.available || freshShipping.shipping_cost === null) {
-            throw new Error('Este endereço não possui entrega disponível no momento.');
-          }
-
-          // Check for divergence between preview and live revalidated shipping cost
-          if (calculatedShipping.shipping_cost !== null && freshShipping.shipping_cost !== calculatedShipping.shipping_cost) {
-            setCalculatedShipping({
-              loading: false,
-              available: freshShipping.available,
-              shipping_cost: freshShipping.shipping_cost,
-              region_label: freshShipping.region_label,
-              zone_id: freshShipping.zone_id,
-              zone_name: freshShipping.zone_name,
-              estimated_days_min: freshShipping.estimated_days_min,
-              estimated_days_max: freshShipping.estimated_days_max,
-              error: null,
-            });
-
-            toast.warning(
-              `O valor do frete foi atualizado para ${formatBRL(freshShipping.shipping_cost)}. Por favor, confira o resumo e confirme o pedido novamente.`
-            );
-            setIsSubmitting(false);
+          // Handle HTTP 409 SHIPPING_CHANGED cleanly
+          if (parsedErr.status === 409 && parsedErr.code === 'SHIPPING_CHANGED') {
+            if (parsedErr.quote) {
+              const returnedQuote = parsedErr.quote;
+              setCalculatedShipping({
+                loading: false,
+                available: true,
+                shipping_cost: returnedQuote.shipping_cost,
+                distance_meters: returnedQuote.distance_meters,
+                distance_km: returnedQuote.distance_km,
+                price_per_km: returnedQuote.price_per_km,
+                provider: returnedQuote.provider,
+                quote_id: returnedQuote.quote_id,
+                quote_expires_at: returnedQuote.quote_expires_at,
+                reused: Boolean(returnedQuote.reused),
+                error: null,
+                error_code: null,
+              });
+              const updatedNotice = `O frete foi atualizado para ${formatBRL(returnedQuote.shipping_cost)} (${formatDistanceKmBRL(returnedQuote.distance_km, returnedQuote.distance_meters) ?? ''}). Confira o novo total e confirme o pedido novamente.`;
+              setShippingChangedNotice(updatedNotice);
+              toast.warning(updatedNotice);
+            } else if (deliveryType === 'delivery' && selectedAddressId) {
+              void fetchShippingForAddress(selectedAddressId, { force: true });
+              const fallbackNotice =
+                parsedErr.message ||
+                'A cotação de frete expirou ou foi atualizada. Confira o novo valor antes de confirmar.';
+              setShippingChangedNotice(fallbackNotice);
+              toast.warning(fallbackNotice);
+            }
+            rotateIdempotencyKey();
             return;
           }
 
-          verifiedShipping = freshShipping.shipping_cost;
+          if (parsedErr.status === 409 && parsedErr.code === 'IDEMPOTENCY_CONFLICT') {
+            rotateIdempotencyKey();
+          }
+
+          throw new Error(
+            parsedErr.message || 'Não foi possível criar o pedido. Tente novamente.'
+          );
         }
 
-        const verifiedSubtotal = checkoutItems.reduce((sum, item) => {
-          const liveProd = dbProducts.find((p) => p.id === item.product_id);
-          const unitPrice =
-            typeof item.selected_price === 'number' && item.selected_price > 0
-              ? item.selected_price
-              : (item.product?.price || (liveProd ? liveProd.price : 0));
-          return sum + unitPrice * item.quantity;
-        }, 0);
-
-        verifiedTotal = verifiedSubtotal + verifiedShipping;
-
-        // Minimum amount validation for online payment methods
+        // PREVENTIVE TS2322 FIX: Explicit runtime validation & narrowing BEFORE state/function calls
+        const serverOrder = createOrderRes?.order;
         if (
-          (paymentMethod === 'card' || paymentMethod === 'apple_pay' || paymentMethod === 'google_pay') &&
-          verifiedTotal < 0.50
+          !serverOrder ||
+          typeof serverOrder.id !== 'string' ||
+          serverOrder.id.trim().length === 0
         ) {
-          throw new Error('O valor total do pedido deve ser de pelo menos R$ 0,50 para pagamento com cartão.');
+          throw new Error('Resposta inválida do servidor ao criar pedido.');
         }
 
-        if (paymentMethod === 'boleto' && verifiedTotal < 5.00) {
-          throw new Error('O valor total do pedido deve ser de pelo menos R$ 5,00 para pagamento com boleto.');
+        const narrowedOrderId: string = serverOrder.id.trim();
+        const authoritativeTotal = Number(serverOrder.total);
+        const authoritativeSubtotal = Number(serverOrder.subtotal);
+        const authoritativeShippingCost = Number(serverOrder.shipping_cost);
+
+        if (!Number.isFinite(authoritativeTotal) || authoritativeTotal < 0) {
+          throw new Error('Valor total do pedido inválido na resposta do servidor.');
         }
 
-        // 3. CREATE ORDER IN public.orders
-        const orderPayload = {
-          user_id: user.id,
-          customer_email: user.email?.trim() || null,
-          delivery_type: deliveryType,
-          shipping_address_id: deliveryType === 'delivery' ? selectedAddressId : null,
-          pickup_address: deliveryType === 'pickup' ? verifiedPickupAddress : null,
-          payment_method: dbPaymentMethod,
-          payment_status: 'pending',
-          subtotal: verifiedSubtotal,
-          shipping_cost: verifiedShipping,
-          total: verifiedTotal,
-          customer_note: customerNote.trim() || null,
-          status: 'pending',
-        };
+        const serverItems = Array.isArray(createOrderRes?.items)
+          ? createOrderRes.items.map((it) => ({
+              product_name:
+                typeof it.product_name === 'string' && it.product_name
+                  ? it.product_name
+                  : 'Produto',
+              product_price: Number(it.product_price ?? 0),
+              quantity: Number(it.quantity ?? 1),
+              total_price: Number(it.total_price ?? 0),
+            }))
+          : checkoutItems.map((it) => {
+              const unitPrice =
+                typeof it.selected_price === 'number' && it.selected_price > 0
+                  ? it.selected_price
+                  : Number(it.product?.price ?? 0);
+              return {
+                product_name: it.product?.name || 'Produto',
+                product_price: unitPrice,
+                quantity: it.quantity,
+                total_price: unitPrice * it.quantity,
+              };
+            });
 
-        const { data: createdOrder, error: orderErr } = await supabase
-          .from('orders')
-          .insert(orderPayload)
-          .select()
-          .single();
-
-        if (orderErr || !createdOrder) {
-          throw new Error(orderErr?.message || 'Erro ao criar pedido no banco de dados.');
-        }
-
-        targetOrderId = createdOrder.id;
-
-        // 4. CREATE ORDER ITEMS (SNAPSHOT)
-        const orderItemsPayload = checkoutItems.map((item) => {
-          const liveProd = dbProducts.find((p) => p.id === item.product_id)!;
-          const unitPrice =
-            typeof item.selected_price === 'number' && item.selected_price > 0
-              ? item.selected_price
-              : (item.product?.price || liveProd.price);
-          const itemName = item.selected_size
-            ? `${liveProd.name} (${item.selected_size})`
-            : (item.product?.name || liveProd.name);
-
-          return {
-            order_id: createdOrder.id,
-            product_id: item.product_id,
-            product_name: itemName,
-            product_price: unitPrice,
-            quantity: item.quantity,
-            total_price: unitPrice * item.quantity,
-          };
-        });
-
-        const { error: itemsErr } = await supabase.from('order_items').insert(orderItemsPayload);
-        if (itemsErr) {
-          throw new Error('Falha ao registrar os itens do pedido: ' + itemsErr.message);
-        }
-
-        // 5. UPDATE STOCK & REGISTER MOVEMENTS VIA SECURE ATOMIC RPC
-        for (const item of checkoutItems) {
-          const { error: stockRpcErr } = await supabase.rpc('decrement_checkout_stock', {
-            p_product_id: item.product_id,
-            p_quantity: item.quantity,
-            p_order_id: createdOrder.id,
-          });
-
-          if (stockRpcErr) {
-            throw new Error(
-              'Não foi possível reservar o estoque do produto. ' +
-              stockRpcErr.message
-            );
-          }
-        }
-
-        // 6. ENQUEUE ORDER_CREATED EMAIL SAFELY (POST-CREATION & STOCK RESERVATION)
-        // Failure to enqueue must NOT abort the checkout or cancel an otherwise valid order.
-        try {
-          const { error: enqueueErr } = await supabase.rpc('customer_enqueue_order_created', {
-            p_order_id: createdOrder.id,
-          });
-
-          if (enqueueErr) {
-            console.warn('[CHECKOUT] Aviso ao enfileirar e-mail order_created:', enqueueErr.message);
-          }
-        } catch (queueCatchErr) {
-          console.warn('[CHECKOUT] Erro inesperado ao enfileirar e-mail order_created:', queueCatchErr);
-        }
-
-        completedOrderData = {
-          id: createdOrder.id,
-          created_at: createdOrder.created_at,
-          total: verifiedTotal,
-          subtotal: verifiedSubtotal,
-          shipping_cost: verifiedShipping,
-          delivery_type: deliveryType,
+        const narrowedOrderData: CompletedOrderData = {
+          id: narrowedOrderId,
+          created_at:
+            typeof serverOrder.created_at === 'string' && serverOrder.created_at
+              ? serverOrder.created_at
+              : new Date().toISOString(),
+          total: authoritativeTotal,
+          subtotal: Number.isFinite(authoritativeSubtotal) ? authoritativeSubtotal : subtotal,
+          shipping_cost: Number.isFinite(authoritativeShippingCost)
+            ? authoritativeShippingCost
+            : shippingCost,
+          shipping_distance_meters:
+            serverOrder.shipping_distance_meters != null
+              ? Number(serverOrder.shipping_distance_meters)
+              : calculatedShipping.distance_meters,
+          shipping_distance_km:
+            serverOrder.shipping_distance_km != null
+              ? Number(serverOrder.shipping_distance_km)
+              : calculatedShipping.distance_km,
+          shipping_price_per_km:
+            serverOrder.shipping_price_per_km != null
+              ? Number(serverOrder.shipping_price_per_km)
+              : calculatedShipping.price_per_km,
+          shipping_provider:
+            typeof serverOrder.shipping_provider === 'string'
+              ? serverOrder.shipping_provider
+              : calculatedShipping.provider,
+          delivery_type: serverOrder.delivery_type === 'pickup' ? 'pickup' : 'delivery',
           payment_method: paymentMethodLabel,
-          payment_status: 'pending',
-          customer_note: customerNote.trim() || null,
+          payment_status:
+            typeof serverOrder.payment_status === 'string'
+              ? serverOrder.payment_status
+              : 'pending',
+          customer_note:
+            typeof serverOrder.customer_note === 'string'
+              ? serverOrder.customer_note
+              : customerNote.trim() || null,
           shipping_address: deliveryType === 'delivery' ? selectedAddress : null,
-          pickup_address: deliveryType === 'pickup' ? verifiedPickupAddress : null,
-          items: orderItemsPayload.map((it) => ({
-            product_name: it.product_name,
-            product_price: it.product_price,
-            quantity: it.quantity,
-            total_price: it.total_price,
-          })),
+          pickup_address:
+            deliveryType === 'pickup'
+              ? serverOrder.pickup_address || deliveryConfig.pickup_address || DEFAULT_PICKUP_ADDRESS
+              : null,
+          items: serverItems,
         };
 
-        setPendingOrderId(targetOrderId);
-        setPendingOrderData(completedOrderData);
+        resolvedOrderId = narrowedOrderId;
+        resolvedOrderData = narrowedOrderData;
+        resolvedTotal = authoritativeTotal;
+
+        setPendingOrderId(resolvedOrderId);
+        setPendingOrderData(resolvedOrderData);
+        pendingOrderNonPaymentSigRef.current = nonPaymentIntentSignature;
       } else {
-        // If order already exists in state, update payment_method if changed via secure RPC
+        // Branch B: Existing pending order — validate & switch payment method safely
+        if (typeof pendingOrderId !== 'string' || pendingOrderId.trim().length === 0) {
+          throw new Error('ID do pedido pendente inválido.');
+        }
+        const narrowedPendingId: string = pendingOrderId.trim();
+        const narrowedPendingData: CompletedOrderData = {
+          ...pendingOrderData,
+          payment_method: paymentMethodLabel,
+        };
+        const authoritativePendingTotal = Number(narrowedPendingData.total);
+
+        if (
+          (paymentMethod === 'card' ||
+            paymentMethod === 'apple_pay' ||
+            paymentMethod === 'google_pay' ||
+            paymentMethod === 'abacate_pix') &&
+          authoritativePendingTotal < 0.50
+        ) {
+          throw new Error(
+            'O valor total do pedido deve ser de pelo menos R$ 0,50 para pagamento online.'
+          );
+        }
+
+        if (paymentMethod === 'boleto' && authoritativePendingTotal < 5.00) {
+          throw new Error(
+            'O valor total do pedido deve ser de pelo menos R$ 5,00 para pagamento com boleto.'
+          );
+        }
+
         const { error: changeMethodErr } = await supabase.rpc(
           'customer_change_pending_payment_method',
           {
-            p_order_id: targetOrderId,
+            p_order_id: narrowedPendingId,
             p_payment_method: dbPaymentMethod,
           }
         );
@@ -2180,130 +2648,92 @@ export function CheckoutPage() {
         if (changeMethodErr) {
           throw new Error(
             'Não foi possível atualizar a forma de pagamento do pedido. ' +
-            changeMethodErr.message
+              changeMethodErr.message
           );
         }
 
-        completedOrderData = {
-          ...completedOrderData,
-          payment_method: paymentMethodLabel,
-        };
-        setPendingOrderData(completedOrderData);
-        verifiedTotal = completedOrderData.total;
-
-        // Minimum amount validation for online payment methods
-        if (
-          (paymentMethod === 'card' || paymentMethod === 'apple_pay' || paymentMethod === 'google_pay') &&
-          verifiedTotal < 0.50
-        ) {
-          throw new Error('O valor total do pedido deve ser de pelo menos R$ 0,50 para pagamento com cartão.');
-        }
-
-        if (paymentMethod === 'boleto' && verifiedTotal < 5.00) {
-          throw new Error('O valor total do pedido deve ser de pelo menos R$ 5,00 para pagamento com boleto.');
-        }
+        resolvedOrderId = narrowedPendingId;
+        resolvedOrderData = narrowedPendingData;
+        resolvedTotal = authoritativePendingTotal;
+        setPendingOrderData(resolvedOrderData);
       }
 
       // 6. BRANCH: AbacatePay PIX vs Stripe vs cash_on_delivery
       if (paymentMethod === 'abacate_pix') {
-        const session = await supabase.auth.getSession();
-        const accessToken = session.data?.session?.access_token;
-
-        const { data: pixRes, error: pixErr } = await supabase.functions.invoke(
-          'create-abacate-pix',
-          {
+        const { data: pixRes, error: pixErr, response: pixResponse } =
+          await supabase.functions.invoke<{
+            success?: boolean;
+            error?: string;
+            data?: {
+              id?: string;
+              brCode?: string;
+              brCodeBase64?: string | null;
+              expiresAt?: string | null;
+            };
+          }>('create-abacate-pix', {
             body: {
-              order_id: targetOrderId,
+              order_id: resolvedOrderId,
             },
-            headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
-          }
-        );
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
 
-        if (pixErr || !pixRes?.success || !pixRes?.data?.brCode) {
+        const narrowedBrCode = pixRes?.data?.brCode;
+        if (pixErr || !pixRes?.success || typeof narrowedBrCode !== 'string' || !narrowedBrCode) {
           console.error('[CHECKOUT] Erro na Edge Function create-abacate-pix:', pixErr || pixRes?.error);
-          let pixErrorMsg = 'Não foi possível gerar a cobrança PIX. Tente novamente ou escolha outra forma de pagamento.';
-          if (pixErr) {
-            try {
-              if ((pixErr as any).context && typeof (pixErr as any).context.json === 'function') {
-                const errBody = await (pixErr as any).context.json();
-                if (errBody?.error && typeof errBody.error === 'string') {
-                  pixErrorMsg = errBody.error;
-                } else if (errBody?.details && typeof errBody.details === 'string') {
-                  pixErrorMsg = `Erro na AbacatePay: ${errBody.details}`;
-                }
-              } else if (pixErr.message) {
-                pixErrorMsg = pixErr.message;
-              }
-            } catch {
-              if (pixErr.message) {
-                pixErrorMsg = pixErr.message;
-              }
-            }
-          } else if (pixRes?.error && typeof pixRes.error === 'string') {
-            pixErrorMsg = pixRes.error;
-          }
+          const parsedPixErr = pixErr
+            ? await parseEdgeFunctionError(pixErr, pixResponse)
+            : null;
+          const pixErrorMsg =
+            parsedPixErr?.message ||
+            pixRes?.error ||
+            'Não foi possível gerar a cobrança PIX. Tente novamente ou escolha outra forma de pagamento.';
           throw new Error(pixErrorMsg);
         }
 
         const pixData = pixRes.data;
         setAbacatePixState({
-          orderId: targetOrderId,
-          total: verifiedTotal,
-          pixId: pixData.id,
-          brCode: pixData.brCode,
-          qrCodeBase64: pixData.brCodeBase64 || null,
-          expiresAt: pixData.expiresAt || null,
-          orderData: completedOrderData,
+          orderId: resolvedOrderId,
+          total: resolvedTotal,
+          pixId: typeof pixData?.id === 'string' ? pixData.id : '',
+          brCode: narrowedBrCode,
+          qrCodeBase64: pixData?.brCodeBase64 || null,
+          expiresAt: pixData?.expiresAt || null,
+          orderData: resolvedOrderData,
           isPaid: false,
         });
 
         toast.success('Cobrança PIX gerada com sucesso!');
       } else if (paymentMethod !== 'cash_on_delivery') {
-        const session = await supabase.auth.getSession();
-        const accessToken = session.data?.session?.access_token;
-
-        const { data: paymentRes, error: paymentErr } = await supabase.functions.invoke(
-          'create-stripe-payment',
-          {
+        const { data: paymentRes, error: paymentErr, response: paymentResponse } =
+          await supabase.functions.invoke<{
+            client_secret?: string;
+            error?: string;
+          }>('create-stripe-payment', {
             body: {
-              order_id: targetOrderId,
+              order_id: resolvedOrderId,
               payment_method: paymentMethod,
             },
-            headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
-          }
-        );
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
 
         if (paymentErr || !paymentRes?.client_secret) {
           console.error('[CHECKOUT] Erro na Edge Function create-stripe-payment:', paymentErr);
-          let stripeErrorMessage = 'Não foi possível inicializar o ambiente de pagamento. Tente novamente em instantes.';
-          if (paymentErr) {
-            try {
-              if ((paymentErr as any).context && typeof (paymentErr as any).context.json === 'function') {
-                const errBody = await (paymentErr as any).context.json();
-                if (errBody?.error && typeof errBody.error === 'string') {
-                  stripeErrorMessage = errBody.error;
-                }
-              } else if (paymentErr.message) {
-                stripeErrorMessage = paymentErr.message;
-              }
-            } catch {
-              if (paymentErr.message) {
-                stripeErrorMessage = paymentErr.message;
-              }
-            }
-          } else if (paymentRes?.error && typeof paymentRes.error === 'string') {
-            stripeErrorMessage = paymentRes.error;
-          }
-
+          const parsedStripeErr = paymentErr
+            ? await parseEdgeFunctionError(paymentErr, paymentResponse)
+            : null;
+          const stripeErrorMessage =
+            parsedStripeErr?.message ||
+            paymentRes?.error ||
+            'Não foi possível inicializar o ambiente de pagamento. Tente novamente em instantes.';
           throw new Error(stripeErrorMessage);
         }
 
         setStripePaymentState({
-          orderId: targetOrderId,
-          total: verifiedTotal,
+          orderId: resolvedOrderId,
+          total: resolvedTotal,
           clientSecret: paymentRes.client_secret,
           selectedMethod: paymentMethod,
-          orderData: completedOrderData,
+          orderData: resolvedOrderData,
           isPaid: false,
           boletoPdfUrl: null,
           boletoHostedUrl: null,
@@ -2317,17 +2747,20 @@ export function CheckoutPage() {
         } else {
           await clearCart();
         }
-        setCompletedOrder(completedOrderData);
+        setCompletedOrder(resolvedOrderData);
         setPendingOrderId(null);
         setPendingOrderData(null);
+        pendingOrderNonPaymentSigRef.current = '';
+        rotateIdempotencyKey();
         toast.success('Pedido finalizado com sucesso!');
       }
 
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[CHECKOUT] Erro ao finalizar pedido:', err);
-      toast.error(err.message || 'Erro ao processar pedido. Tente novamente.');
+      toast.error(err instanceof Error ? err.message : 'Erro ao processar pedido. Tente novamente.');
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -2849,30 +3282,33 @@ export function CheckoutPage() {
                 {selectedMethod === 'boleto' ? 'Dados para Emissão do Boleto' : 'Dados do Pagamento'}
               </h2>
 
-              {getStripe() ? (
-                <Elements options={elementsOptions} stripe={getStripe()!}>
-                  <StripePaymentForm
-                    stripePaymentState={stripePaymentState}
-                    customerProfile={profile}
-                    customerUser={user}
-                    onPaymentConfirmed={handlePaymentConfirmed}
-                    onBoletoIssued={handleBoletoIssued}
-                    onChangeMethod={handleChangeMethod}
-                    formatBRL={formatBRL}
-                  />
-                </Elements>
-              ) : (
-                <div className="text-center py-8">
-                  <AlertCircle className="w-8 h-8 text-muted-foreground mx-auto mb-2" />
-                  <p className="text-sm text-muted-foreground">
-                    Stripe não está configurado. Verifique a variável{' '}
-                    <code className="font-mono text-xs bg-muted px-1 rounded">
-                      VITE_STRIPE_PUBLISHABLE_KEY
-                    </code>
-                    .
-                  </p>
-                </div>
-              )}
+              {(() => {
+                const stripeInstance = getStripe();
+                return stripeInstance ? (
+                  <Elements options={elementsOptions} stripe={stripeInstance}>
+                    <StripePaymentForm
+                      stripePaymentState={stripePaymentState}
+                      customerProfile={profile}
+                      customerUser={user}
+                      onPaymentConfirmed={handlePaymentConfirmed}
+                      onBoletoIssued={handleBoletoIssued}
+                      onChangeMethod={handleChangeMethod}
+                      formatBRL={formatBRL}
+                    />
+                  </Elements>
+                ) : (
+                  <div className="text-center py-8">
+                    <AlertCircle className="w-8 h-8 text-muted-foreground mx-auto mb-2" />
+                    <p className="text-sm text-muted-foreground">
+                      Stripe não está configurado. Verifique a variável{' '}
+                      <code className="font-mono text-xs bg-muted px-1 rounded">
+                        VITE_STRIPE_PUBLISHABLE_KEY
+                      </code>
+                      .
+                    </p>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -2914,6 +3350,21 @@ export function CheckoutPage() {
                 <span>Subtotal</span>
                 <span>{formatBRL(orderData.subtotal)}</span>
               </div>
+              {orderData.delivery_type === 'delivery' &&
+                (() => {
+                  const distLabel = formatDistanceKmBRL(
+                    orderData.shipping_distance_km,
+                    orderData.shipping_distance_meters
+                  );
+                  return distLabel ? (
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Distância (rota)</span>
+                      <span className="font-medium" style={{ color: 'var(--foreground)' }}>
+                        {distLabel}
+                      </span>
+                    </div>
+                  ) : null;
+                })()}
               <div className="flex justify-between text-muted-foreground">
                 <span>{orderData.delivery_type === 'pickup' ? 'Retirada' : 'Entrega'}</span>
                 {orderData.shipping_cost === 0 ? (
@@ -3054,6 +3505,21 @@ export function CheckoutPage() {
                 <span>Subtotal</span>
                 <span>{formatBRL(completedOrder.subtotal)}</span>
               </div>
+              {completedOrder.delivery_type === 'delivery' &&
+                (() => {
+                  const distLabel = formatDistanceKmBRL(
+                    completedOrder.shipping_distance_km,
+                    completedOrder.shipping_distance_meters
+                  );
+                  return distLabel ? (
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Distância (rota)</span>
+                      <span className="font-medium" style={{ color: 'var(--foreground)' }}>
+                        {distLabel}
+                      </span>
+                    </div>
+                  ) : null;
+                })()}
               <div className="flex justify-between text-muted-foreground">
                 <span>{completedOrder.delivery_type === 'pickup' ? 'Retirada' : 'Entrega'}</span>
                 {completedOrder.shipping_cost === 0 ? (
@@ -3542,9 +4008,23 @@ export function CheckoutPage() {
                         </div>
                       )}
 
-                      {/* Dynamic Shipping Calculation Preview */}
+                      {/* Dynamic Km-based Shipping Calculation Preview */}
                       {selectedAddressId && (
-                        <div className="pt-2">
+                        <div className="pt-2 space-y-2.5">
+                          {shippingChangedNotice && (
+                            <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 flex items-start gap-2.5 text-xs">
+                              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                              <div className="space-y-1">
+                                <p className="font-bold text-amber-900 dark:text-amber-200">
+                                  Frete atualizado — confirme antes de prosseguir
+                                </p>
+                                <p className="text-muted-foreground leading-relaxed">
+                                  {shippingChangedNotice}
+                                </p>
+                              </div>
+                            </div>
+                          )}
+
                           {calculatedShipping.loading ? (
                             <div
                               className="p-4 rounded-xl border flex items-center gap-3 animate-pulse"
@@ -3556,49 +4036,93 @@ export function CheckoutPage() {
                               <Loader2 className="w-5 h-5 text-primary animate-spin flex-shrink-0" />
                               <div className="text-xs sm:text-sm">
                                 <p className="font-semibold" style={{ color: 'var(--foreground)' }}>
-                                  Calculando frete e prazo de entrega...
+                                  Calculando frete por distância rodoviária...
                                 </p>
                                 <p className="text-muted-foreground text-xs">
-                                  Consultando a faixa de CEP do endereço selecionado.
+                                  Localizando o endereço e calculando a rota de entrega.
                                 </p>
                               </div>
                             </div>
                           ) : calculatedShipping.error ? (
-                            <div className="p-4 rounded-xl border border-destructive/30 bg-destructive/5 space-y-2">
-                              <div className="flex items-start justify-between gap-3">
+                            calculatedShipping.error_code === 'ADDRESS_NOT_FOUND' ? (
+                              <div className="p-4 rounded-xl border border-amber-500/35 bg-amber-500/10 space-y-2.5">
                                 <div className="flex items-start gap-2.5">
-                                  <AlertCircle className="w-5 h-5 text-destructive flex-shrink-0 mt-0.5" />
-                                  <div>
-                                    <p className="text-xs sm:text-sm font-bold text-destructive">
-                                      Não foi possível calcular o frete
+                                  <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                                  <div className="text-xs sm:text-sm space-y-1">
+                                    <p className="font-bold text-amber-900 dark:text-amber-200">
+                                      Não foi possível localizar o endereço com precisão
                                     </p>
-                                    <p className="text-xs text-muted-foreground mt-0.5">
-                                      {calculatedShipping.error}
+                                    <p className="text-muted-foreground text-xs leading-relaxed">
+                                      Por favor, confirme se a <strong>rua</strong>, o <strong>número</strong>, o <strong>bairro</strong> e o <strong>CEP</strong> estão corretos, ou selecione outro endereço / retirada na loja.
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 pl-7">
+                                  <Link
+                                    to="/account"
+                                    className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border bg-card hover:opacity-80 no-underline"
+                                    style={{ borderColor: 'var(--border)', color: 'var(--foreground)' }}
+                                  >
+                                    Editar endereço em Minha Conta
+                                  </Link>
+                                  <button
+                                    type="button"
+                                    onClick={() => void fetchShippingForAddress(selectedAddressId, { force: true })}
+                                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline px-2.5 py-1.5 rounded-lg border border-primary/20 bg-primary/5 cursor-pointer"
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5" />
+                                    <span>Tentar novamente</span>
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="p-4 rounded-xl border border-destructive/30 bg-destructive/5 space-y-2">
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="flex items-start gap-2.5">
+                                    <AlertCircle className="w-5 h-5 text-destructive flex-shrink-0 mt-0.5" />
+                                    <div>
+                                      <p className="text-xs sm:text-sm font-bold text-destructive">
+                                        Não foi possível calcular o frete
+                                      </p>
+                                      <p className="text-xs text-muted-foreground mt-0.5">
+                                        {calculatedShipping.error}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => void fetchShippingForAddress(selectedAddressId, { force: true })}
+                                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline px-2.5 py-1.5 rounded-lg border border-primary/20 bg-primary/5 cursor-pointer flex-shrink-0"
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5" />
+                                    <span>Tentar novamente</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )
+                          ) : calculatedShipping.available === true && isQuoteExpired ? (
+                            <div className="p-4 rounded-xl border border-amber-500/35 bg-amber-500/10 space-y-2.5">
+                              <div className="flex items-start justify-between gap-3 flex-wrap">
+                                <div className="flex items-start gap-2.5">
+                                  <Clock className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                                  <div className="text-xs sm:text-sm">
+                                    <p className="font-bold text-amber-900 dark:text-amber-200">
+                                      Cotação de frete expirada
+                                    </p>
+                                    <p className="text-muted-foreground text-xs mt-0.5">
+                                      A validade de 15 minutos da cotação terminou. Recalcule o frete para continuar.
                                     </p>
                                   </div>
                                 </div>
                                 <button
                                   type="button"
-                                  onClick={() => fetchShippingForAddress(selectedAddressId)}
-                                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline px-2.5 py-1.5 rounded-lg border border-primary/20 bg-primary/5 cursor-pointer flex-shrink-0"
+                                  onClick={() => void fetchShippingForAddress(selectedAddressId, { force: true })}
+                                  className="inline-flex items-center gap-1.5 text-xs font-bold text-white px-3 py-2 rounded-xl transition-all hover:opacity-90 cursor-pointer flex-shrink-0"
+                                  style={{ backgroundColor: 'var(--primary)' }}
                                 >
                                   <RefreshCw className="w-3.5 h-3.5" />
-                                  <span>Tentar novamente</span>
+                                  <span>Recalcular frete</span>
                                 </button>
-                              </div>
-                            </div>
-                          ) : calculatedShipping.available === false ? (
-                            <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 space-y-1.5">
-                              <div className="flex items-start gap-2.5">
-                                <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
-                                <div className="text-xs sm:text-sm">
-                                  <p className="font-bold text-amber-900 dark:text-amber-200">
-                                    Este endereço não possui entrega disponível.
-                                  </p>
-                                  <p className="text-muted-foreground text-xs mt-0.5">
-                                    O CEP deste endereço não é atendido por nenhuma zona de entrega ativa no momento. Escolha outro endereço ou selecione a opção de Retirada.
-                                  </p>
-                                </div>
                               </div>
                             </div>
                           ) : calculatedShipping.available === true ? (
@@ -3610,25 +4134,32 @@ export function CheckoutPage() {
                               }}
                             >
                               <div className="flex items-center justify-between gap-3 flex-wrap">
-                                <div className="flex items-center gap-2">
+                                <div className="flex items-center gap-2 flex-wrap">
                                   <Truck className="w-5 h-5 text-primary flex-shrink-0" />
                                   <span
                                     className="font-bold text-xs sm:text-sm"
                                     style={{ color: 'var(--foreground)' }}
                                   >
-                                    Entrega
+                                    Entrega por km rodado
                                   </span>
-                                  {(calculatedShipping.region_label || calculatedShipping.zone_name) && (
-                                    <span
-                                      className="text-[11px] px-2 py-0.5 rounded-full font-semibold"
-                                      style={{
-                                        backgroundColor: 'rgba(59, 130, 246, 0.12)',
-                                        color: 'var(--primary)',
-                                      }}
-                                    >
-                                      Região: {calculatedShipping.region_label || calculatedShipping.zone_name}
-                                    </span>
-                                  )}
+                                  {(() => {
+                                    const distLabel = formatDistanceKmBRL(
+                                      calculatedShipping.distance_km,
+                                      calculatedShipping.distance_meters
+                                    );
+                                    return distLabel ? (
+                                      <span
+                                        className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-semibold"
+                                        style={{
+                                          backgroundColor: 'rgba(59, 130, 246, 0.12)',
+                                          color: 'var(--primary)',
+                                        }}
+                                      >
+                                        <Navigation className="w-3 h-3" />
+                                        {distLabel}
+                                      </span>
+                                    ) : null;
+                                  })()}
                                 </div>
                                 <div className="text-right">
                                   <span className="text-xs sm:text-sm font-black text-primary">
@@ -3642,20 +4173,31 @@ export function CheckoutPage() {
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-1.5 text-xs text-muted-foreground pt-1.5 border-t border-border/50">
-                                <Clock className="w-3.5 h-3.5 text-primary flex-shrink-0" />
-                                <span>
-                                  Prazo estimado:{' '}
-                                  <strong className="font-semibold text-foreground">
-                                    {calculatedShipping.estimated_days_min != null &&
-                                    calculatedShipping.estimated_days_max != null
-                                      ? calculatedShipping.estimated_days_min ===
-                                        calculatedShipping.estimated_days_max
-                                        ? `${calculatedShipping.estimated_days_min} dias úteis`
-                                        : `${calculatedShipping.estimated_days_min}–${calculatedShipping.estimated_days_max} dias úteis`
-                                      : '1–3 dias úteis'}
-                                  </strong>
-                                </span>
+                              <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-muted-foreground pt-1.5 border-t border-border/50">
+                                <div className="flex items-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5 text-primary flex-shrink-0" />
+                                  <span>
+                                    Cotação válida por 15 min
+                                    {calculatedShipping.quote_expires_at ? (
+                                      <>
+                                        {' · expira às '}
+                                        <strong className="font-semibold text-foreground">
+                                          {formatQuoteExpiryClock(calculatedShipping.quote_expires_at)}
+                                        </strong>
+                                        {' ('}
+                                        <span className="font-mono font-semibold text-foreground">
+                                          {formatCountdownMMSS(quoteRemainingSeconds)}
+                                        </span>
+                                        {')'}
+                                      </>
+                                    ) : null}
+                                  </span>
+                                </div>
+                                {calculatedShipping.price_per_km != null && (
+                                  <span className="text-[11px] text-muted-foreground">
+                                    Tarifa: {formatBRL(calculatedShipping.price_per_km)}/km
+                                  </span>
+                                )}
                               </div>
                             </div>
                           ) : null}
@@ -3949,7 +4491,17 @@ export function CheckoutPage() {
                 </div>
 
                 <div className="flex justify-between text-muted-foreground items-center">
-                  <span>{deliveryType === 'pickup' ? 'Retirada' : 'Entrega'}</span>
+                  <span>
+                    {deliveryType === 'pickup'
+                      ? 'Retirada'
+                      : (() => {
+                          const distLabel = formatDistanceKmBRL(
+                            calculatedShipping.distance_km,
+                            calculatedShipping.distance_meters
+                          );
+                          return distLabel ? `Entrega (${distLabel})` : 'Entrega';
+                        })()}
+                  </span>
                   {deliveryType === 'pickup' ? (
                     <span className="text-success font-semibold">Grátis</span>
                   ) : !selectedAddressId ? (
@@ -3960,8 +4512,16 @@ export function CheckoutPage() {
                       Calculando...
                     </span>
                   ) : calculatedShipping.error ? (
-                    <span className="text-xs text-destructive font-semibold">Erro ao calcular</span>
-                  ) : calculatedShipping.available === false ? (
+                    <span className="text-xs text-destructive font-semibold">
+                      {calculatedShipping.error_code === 'ADDRESS_NOT_FOUND'
+                        ? 'Confirme o endereço'
+                        : 'Erro ao calcular'}
+                    </span>
+                  ) : isQuoteExpired ? (
+                    <span className="text-xs text-amber-600 dark:text-amber-400 font-semibold">
+                      Cotação expirada
+                    </span>
+                  ) : calculatedShipping.available !== true ? (
                     <span className="text-xs text-destructive font-semibold">Indisponível</span>
                   ) : shippingCost === 0 ? (
                     <span className="text-success font-semibold">Grátis</span>
@@ -3994,7 +4554,9 @@ export function CheckoutPage() {
                     !selectedAddressId ||
                     calculatedShipping.loading ||
                     calculatedShipping.error !== null ||
-                    calculatedShipping.available === false
+                    calculatedShipping.available !== true ||
+                    !calculatedShipping.quote_id ||
+                    isQuoteExpired
                   ))
                 }
                 className="w-full py-3.5 px-6 rounded-xl font-bold text-white text-sm transition-all hover:opacity-90 disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
@@ -4014,7 +4576,9 @@ export function CheckoutPage() {
                     <Loader2 className="w-5 h-5 animate-spin" />
                     <span>Calculando Frete...</span>
                   </>
-                ) : deliveryType === 'delivery' && calculatedShipping.available === false && selectedAddressId ? (
+                ) : deliveryType === 'delivery' && isQuoteExpired && selectedAddressId ? (
+                  <span>Cotação Expirada — Recalcule o Frete</span>
+                ) : deliveryType === 'delivery' && calculatedShipping.available !== true && selectedAddressId ? (
                   <span>Entrega Indisponível</span>
                 ) : paymentMethod !== 'cash_on_delivery' ? (
                   <>
@@ -4048,15 +4612,17 @@ export function CheckoutPage() {
                 </p>
               )}
 
-              {deliveryConfig.delivery_enabled && deliveryType === 'delivery' && selectedAddressId && !calculatedShipping.loading && calculatedShipping.available === false && (
-                <p className="text-xs text-destructive text-center font-medium">
-                  Este endereço não possui entrega disponível. Escolha outro endereço ou opte pela retirada.
+              {deliveryConfig.delivery_enabled && deliveryType === 'delivery' && selectedAddressId && !calculatedShipping.loading && isQuoteExpired && (
+                <p className="text-xs text-amber-600 dark:text-amber-400 text-center font-medium">
+                  Sua cotação de frete expirou. Clique em &quot;Recalcular frete&quot; acima para continuar.
                 </p>
               )}
 
               {deliveryConfig.delivery_enabled && deliveryType === 'delivery' && selectedAddressId && !calculatedShipping.loading && calculatedShipping.error && (
                 <p className="text-xs text-destructive text-center font-medium">
-                  Não foi possível calcular o frete. Tente novamente para continuar.
+                  {calculatedShipping.error_code === 'ADDRESS_NOT_FOUND'
+                    ? 'Confirme a rua, número, bairro e CEP do endereço para calcular o frete.'
+                    : 'Não foi possível calcular o frete. Tente novamente para continuar.'}
                 </p>
               )}
 
