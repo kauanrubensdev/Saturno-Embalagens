@@ -288,6 +288,10 @@ describe('Suite 1 — _shared/shipping.ts core logic', () => {
     assert.equal(result.distanceKm, 10);
     assert.equal(result.shippingCost, 17);
     assert.equal(urlsCalled.length, 2);
+    const parsedTomTomRoute = new URL(urlsCalled[1]);
+    assert.equal(parsedTomTomRoute.searchParams.get('travelMode'), 'car');
+    assert.equal(parsedTomTomRoute.searchParams.get('routeType'), 'fastest');
+    assert.equal(parsedTomTomRoute.searchParams.get('traffic'), 'false');
 
     // Address Range within rangeLeft
     const rangeResult = await calculateShippingQuote({
@@ -364,13 +368,128 @@ describe('Suite 1 — _shared/shipping.ts core logic', () => {
       assert.equal(result.provider, 'geoapify');
       assert.equal(result.distanceMeters, 11000);
       assert.equal(result.shippingCost, 18.7);
-      // Verify Geoapify waypoints format is strictly lat,lon|lat,lon
+      // Verify Geoapify waypoints format is strictly lat,lon|lat,lon and routing params are explicit
       const parsed = new URL(geoRoutingUrl);
       assert.equal(
         parsed.searchParams.get('waypoints'),
         `${OFFICIAL_ORIGIN.lat},${OFFICIAL_ORIGIN.lng}|-19.79138,-43.92184`,
       );
+      assert.equal(parsed.searchParams.get('mode'), 'drive');
+      assert.equal(parsed.searchParams.get('type'), 'balanced');
+      assert.equal(parsed.searchParams.get('traffic'), 'free_flow');
     }
+  });
+
+  it('breaks ties across equal-precision compatible candidates using CEP and neighborhood locality score', async () => {
+    const vendaNovaAddr = {
+      street: 'Rua Padre Pedro Pinto',
+      number: '1500',
+      neighborhood: 'Venda Nova',
+      city: 'Belo Horizonte',
+      state: 'MG',
+      zip_code: '31615-310',
+    };
+
+    let routedTomTomUrl = '';
+    const ttRes = await calculateShippingQuote({
+      address: vendaNovaAddr,
+      tomtomApiKey: 'tt-secret-key',
+      geoapifyApiKey: 'geo-secret-key',
+      fetchImpl: async (url) => {
+        const s = String(url);
+        if (s.includes('api.tomtom.com/search/2/geocode')) {
+          return makeJsonResponse({
+            results: [
+              {
+                type: 'Point Address',
+                position: { lat: -19.8211, lon: -43.9528 },
+                address: {
+                  streetName: 'Rua Padre Pedro Pinto',
+                  streetNumber: '1500',
+                  municipality: 'Belo Horizonte',
+                  municipalitySubdivision: 'Outro',
+                  postalCode: '31570',
+                  extendedPostalCode: '31570000',
+                  countrySubdivisionCode: 'MG',
+                },
+              },
+              {
+                type: 'Point Address',
+                position: { lat: -19.81245, lon: -43.96306 },
+                address: {
+                  streetName: 'Rua Padre Pedro Pinto',
+                  streetNumber: '1500',
+                  municipality: 'Belo Horizonte',
+                  municipalitySubdivision: 'Venda Nova',
+                  postalCode: '31615',
+                  extendedPostalCode: '31615310',
+                  countrySubdivisionCode: 'MG',
+                },
+              },
+            ],
+          });
+        }
+        if (s.includes('api.tomtom.com/routing/1/calculateRoute')) {
+          routedTomTomUrl = s;
+          return makeJsonResponse(makeTomTomRoute(7200));
+        }
+        throw new Error(`Unexpected URL: ${s}`);
+      },
+    });
+    assert.equal(ttRes.provider, 'tomtom');
+    assert.ok(routedTomTomUrl.includes(':-19.81245,-43.96306/json'));
+
+    let routedGeoUrl = '';
+    const geoRes = await calculateShippingQuote({
+      address: vendaNovaAddr,
+      tomtomApiKey: 'tt-secret-key',
+      geoapifyApiKey: 'geo-secret-key',
+      fetchImpl: async (url) => {
+        const s = String(url);
+        if (s.includes('api.tomtom.com')) {
+          return makeJsonResponse({ results: [] });
+        }
+        if (s.includes('api.geoapify.com/v1/geocode/search')) {
+          return makeJsonResponse({
+            results: [
+              {
+                result_type: 'building',
+                lat: -19.8211,
+                lon: -43.9528,
+                street: 'Rua Padre Pedro Pinto',
+                housenumber: '1500',
+                suburb: 'Outro',
+                city: 'Belo Horizonte',
+                state_code: 'MG',
+                postcode: '31570-000',
+              },
+              {
+                result_type: 'building',
+                lat: -19.81245,
+                lon: -43.96306,
+                street: 'Rua Padre Pedro Pinto',
+                housenumber: '1500',
+                suburb: 'Venda Nova',
+                city: 'Belo Horizonte',
+                state_code: 'MG',
+                postcode: '31615-310',
+              },
+            ],
+          });
+        }
+        if (s.includes('api.geoapify.com/v1/routing')) {
+          routedGeoUrl = s;
+          return makeJsonResponse(makeGeoapifyRoute(7350));
+        }
+        throw new Error(`Unexpected URL: ${s}`);
+      },
+    });
+    assert.equal(geoRes.provider, 'geoapify');
+    const parsedGeo = new URL(routedGeoUrl);
+    assert.equal(
+      parsedGeo.searchParams.get('waypoints'),
+      `${OFFICIAL_ORIGIN.lat},${OFFICIAL_ORIGIN.lng}|-19.81245,-43.96306`,
+    );
   });
 
   it('falls back to Geoapify on TomTom HTTP 429, 5xx, 401, 403, and timeout', async () => {

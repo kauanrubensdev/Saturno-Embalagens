@@ -843,7 +843,10 @@ interface TomTomResultRecord {
     streetNumber?: unknown;
     streetName?: unknown;
     municipality?: unknown;
+    municipalitySubdivision?: unknown;
     localName?: unknown;
+    postalCode?: unknown;
+    extendedPostalCode?: unknown;
     countrySubdivisionCode?: unknown;
     countrySubdivision?: unknown;
     countrySubdivisionName?: unknown;
@@ -854,12 +857,63 @@ interface TomTomResultRecord {
   };
 }
 
+function computeCandidateLocalityScore(
+  address: ShippingAddressInput,
+  candidatePostals: ReadonlyArray<unknown>,
+  candidateNeighborhoods: ReadonlyArray<unknown>,
+): number {
+  let score = 0;
+
+  const inputZip = cleanZipDigits(address.zip_code);
+  if (inputZip.length >= 5) {
+    let bestZipScore = 0;
+    for (const rawPostal of candidatePostals) {
+      if (typeof rawPostal !== 'string' && typeof rawPostal !== 'number') continue;
+      for (const token of String(rawPostal).split(/[,;\s]+/)) {
+        const candDigits = cleanZipDigits(token);
+        if (!candDigits) continue;
+        if (inputZip.length === 8 && candDigits === inputZip) {
+          bestZipScore = Math.max(bestZipScore, 4);
+        } else if (candDigits.length >= 5 && candDigits.slice(0, 5) === inputZip.slice(0, 5)) {
+          bestZipScore = Math.max(bestZipScore, 2);
+        }
+      }
+    }
+    score += bestZipScore;
+  }
+
+  const normInputNeigh = stripAccentsLower(address.neighborhood ?? '');
+  if (normInputNeigh.length >= 3) {
+    for (const rawNeigh of candidateNeighborhoods) {
+      if (typeof rawNeigh !== 'string') continue;
+      const normCand = stripAccentsLower(rawNeigh);
+      if (normCand.length < 3) continue;
+      if (
+        normCand === normInputNeigh ||
+        normCand.includes(normInputNeigh) ||
+        normInputNeigh.includes(normCand)
+      ) {
+        score += 1;
+        break;
+      }
+    }
+  }
+
+  return score;
+}
+
 function isCompatibleTomTomResult(
   item: TomTomResultRecord,
   address: ShippingAddressInput,
   inputNumber: ParsedHouseNumber,
   inputStateUf: string,
-): { matched: boolean; type: 'Point Address' | 'Address Range'; lat: number; lng: number } | null {
+): {
+  matched: boolean;
+  type: 'Point Address' | 'Address Range';
+  lat: number;
+  lng: number;
+  localityScore: number;
+} | null {
   if (!item || typeof item !== 'object') return null;
   const resultType = item.type;
   if (resultType !== 'Point Address' && resultType !== 'Address Range') {
@@ -893,11 +947,17 @@ function isCompatibleTomTomResult(
     return null;
   }
 
+  const localityScore = computeCandidateLocalityScore(
+    address,
+    [addr.extendedPostalCode, addr.postalCode],
+    [addr.municipalitySubdivision],
+  );
+
   if (resultType === 'Point Address') {
     if (!houseNumberMatchesCandidateString(inputNumber, addr.streetNumber)) {
       return null;
     }
-    return { matched: true, type: 'Point Address', lat: lat!, lng: lng! };
+    return { matched: true, type: 'Point Address', lat: lat!, lng: lng!, localityScore };
   }
 
   // Address Range
@@ -911,12 +971,12 @@ function isCompatibleTomTomResult(
       if (inputNumber.num < streetNumRange.min || inputNumber.num > streetNumRange.max) {
         return null;
       }
-      return { matched: true, type: 'Address Range', lat: lat!, lng: lng! };
+      return { matched: true, type: 'Address Range', lat: lat!, lng: lng!, localityScore };
     }
     if (!houseNumberMatchesCandidateString(inputNumber, streetNumRaw)) {
       return null;
     }
-    return { matched: true, type: 'Address Range', lat: lat!, lng: lng! };
+    return { matched: true, type: 'Address Range', lat: lat!, lng: lng!, localityScore };
   }
 
   const inLeft =
@@ -928,13 +988,17 @@ function isCompatibleTomTomResult(
     return null;
   }
 
-  return { matched: true, type: 'Address Range', lat: lat!, lng: lng! };
+  return { matched: true, type: 'Address Range', lat: lat!, lng: lng!, localityScore };
 }
 
 interface GeoapifyResultRecord {
   result_type?: unknown;
   housenumber?: unknown;
   street?: unknown;
+  suburb?: unknown;
+  neighbourhood?: unknown;
+  district?: unknown;
+  postcode?: unknown;
   city?: unknown;
   town?: unknown;
   village?: unknown;
@@ -950,7 +1014,13 @@ function isCompatibleGeoapifyResult(
   address: ShippingAddressInput,
   inputNumber: ParsedHouseNumber,
   inputStateUf: string,
-): { matched: boolean; resultType: 'building' | 'amenity'; lat: number; lng: number } | null {
+): {
+  matched: boolean;
+  resultType: 'building' | 'amenity';
+  lat: number;
+  lng: number;
+  localityScore: number;
+} | null {
   if (!item || typeof item !== 'object') return null;
   const resultType = item.result_type;
   if (resultType !== 'building' && resultType !== 'amenity') {
@@ -987,7 +1057,13 @@ function isCompatibleGeoapifyResult(
     return null;
   }
 
-  return { matched: true, resultType, lat: lat!, lng: lng! };
+  const localityScore = computeCandidateLocalityScore(
+    address,
+    [item.postcode],
+    [item.suburb, item.neighbourhood, item.district],
+  );
+
+  return { matched: true, resultType, lat: lat!, lng: lng!, localityScore };
 }
 
 type ProviderOutcome =
@@ -1025,8 +1101,12 @@ async function tryTomTom(
     return { status: 'not_found' };
   }
 
-  let bestMatch: { type: 'Point Address' | 'Address Range'; lat: number; lng: number } | null =
-    null;
+  let bestMatch: {
+    type: 'Point Address' | 'Address Range';
+    lat: number;
+    lng: number;
+    localityScore: number;
+  } | null = null;
 
   for (const item of rawResults) {
     const candidate = isCompatibleTomTomResult(
@@ -1036,11 +1116,16 @@ async function tryTomTom(
       inputStateUf,
     );
     if (!candidate) continue;
-    if (candidate.type === 'Point Address') {
-      bestMatch = candidate;
-      break;
-    }
     if (!bestMatch) {
+      bestMatch = candidate;
+      continue;
+    }
+    const candRank = candidate.type === 'Point Address' ? 2 : 1;
+    const bestRank = bestMatch.type === 'Point Address' ? 2 : 1;
+    if (
+      candRank > bestRank ||
+      (candRank === bestRank && candidate.localityScore > bestMatch.localityScore)
+    ) {
       bestMatch = candidate;
     }
   }
@@ -1104,7 +1189,12 @@ async function tryGeoapify(
     return { status: 'not_found' };
   }
 
-  let bestMatch: { resultType: 'building' | 'amenity'; lat: number; lng: number } | null = null;
+  let bestMatch: {
+    resultType: 'building' | 'amenity';
+    lat: number;
+    lng: number;
+    localityScore: number;
+  } | null = null;
   for (const item of rawResults) {
     const candidate = isCompatibleGeoapifyResult(
       item as GeoapifyResultRecord,
@@ -1113,11 +1203,16 @@ async function tryGeoapify(
       inputStateUf,
     );
     if (!candidate) continue;
-    if (candidate.resultType === 'building') {
-      bestMatch = candidate;
-      break;
-    }
     if (!bestMatch) {
+      bestMatch = candidate;
+      continue;
+    }
+    const candRank = candidate.resultType === 'building' ? 2 : 1;
+    const bestRank = bestMatch.resultType === 'building' ? 2 : 1;
+    if (
+      candRank > bestRank ||
+      (candRank === bestRank && candidate.localityScore > bestMatch.localityScore)
+    ) {
       bestMatch = candidate;
     }
   }
@@ -1132,6 +1227,8 @@ async function tryGeoapify(
     `${origin.lat},${origin.lng}|${bestMatch.lat},${bestMatch.lng}`,
   );
   routeUrl.searchParams.set('mode', 'drive');
+  routeUrl.searchParams.set('type', 'balanced');
+  routeUrl.searchParams.set('traffic', 'free_flow');
   routeUrl.searchParams.set('apiKey', apiKey);
 
   const routeRes = await fetchJsonWithTimeout(routeUrl.toString(), fetchImpl, timeoutMs);

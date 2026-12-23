@@ -258,6 +258,10 @@ Deno.test('TomTom Point Address succeeds without calling Geoapify', async () => 
   assert(
     routeUrlChecked.includes(`${OFFICIAL_ORIGIN.lat},${OFFICIAL_ORIGIN.lng}:-19.77123,-43.91456`),
   );
+  const parsedRouteUrl = new URL(routeUrlChecked);
+  assertEquals(parsedRouteUrl.searchParams.get('travelMode'), 'car');
+  assertEquals(parsedRouteUrl.searchParams.get('routeType'), 'fastest');
+  assertEquals(parsedRouteUrl.searchParams.get('traffic'), 'false');
   assertEquals(result.provider, 'tomtom');
   assertEquals(result.distanceMeters, 10000);
   assertEquals(result.distanceKm, 10);
@@ -344,7 +348,7 @@ Deno.test('TomTom Address Range validates house number within range and rejects 
 });
 
 Deno.test('TomTom Street / Cross Street falls back to Geoapify building/amenity with lat,lon|lat,lon waypoints', async () => {
-  let geoapifyRouteWaypoints = '';
+  let geoapifyRouteUrl = '';
 
   const mockFetch: FetchLike = async (input) => {
     const url = getRequestUrl(input);
@@ -396,8 +400,7 @@ Deno.test('TomTom Street / Cross Street falls back to Geoapify building/amenity 
       });
     }
     if (url.includes('api.geoapify.com/v1/routing')) {
-      const parsed = new URL(url);
-      geoapifyRouteWaypoints = parsed.searchParams.get('waypoints') ?? '';
+      geoapifyRouteUrl = url;
       return jsonResponse({
         features: [{ properties: { distance: 11000 } }],
       });
@@ -414,13 +417,17 @@ Deno.test('TomTom Street / Cross Street falls back to Geoapify building/amenity 
     fetchImpl: mockFetch,
   });
 
+  const parsedGeoRouteUrl = new URL(geoapifyRouteUrl);
   assertEquals(result.provider, 'geoapify');
   assertEquals(result.distanceMeters, 11000);
   assertEquals(result.shippingCost, 18.70);
   assertEquals(
-    geoapifyRouteWaypoints,
+    parsedGeoRouteUrl.searchParams.get('waypoints'),
     `${OFFICIAL_ORIGIN.lat},${OFFICIAL_ORIGIN.lng}|-19.7755,-43.9188`,
   );
+  assertEquals(parsedGeoRouteUrl.searchParams.get('mode'), 'drive');
+  assertEquals(parsedGeoRouteUrl.searchParams.get('type'), 'balanced');
+  assertEquals(parsedGeoRouteUrl.searchParams.get('traffic'), 'free_flow');
 });
 
 Deno.test('Geoapify rejects street/suburb/district/postcode/city/county/state/country/unknown and address mismatches', async () => {
@@ -616,4 +623,118 @@ Deno.test('Throws 503 SHIPPING_UNAVAILABLE when both providers fail and 503 SHIP
   );
   assertEquals(errUnavailable.status, 503);
   assertEquals(errUnavailable.code, 'SHIPPING_UNAVAILABLE');
+});
+
+Deno.test('Uses CEP and neighborhood locality score to break ties among equal-precision compatible candidates', async () => {
+  let routedTomTomUrl = '';
+  const vendaNovaAddr: ShippingAddressInput = {
+    street: 'Rua Padre Pedro Pinto',
+    number: '1500',
+    neighborhood: 'Venda Nova',
+    city: 'Belo Horizonte',
+    state: 'MG',
+    zip_code: '31615-310',
+  };
+
+  const ttRes = await calculateShippingQuote({
+    address: vendaNovaAddr,
+    tomtomApiKey: 'tt-key',
+    geoapifyApiKey: 'geo-key',
+    fetchImpl: async (input) => {
+      const url = getRequestUrl(input);
+      if (url.includes('api.tomtom.com/search/2/geocode/')) {
+        return jsonResponse({
+          results: [
+            {
+              type: 'Point Address',
+              position: { lat: -19.8211, lon: -43.9528 },
+              address: {
+                streetNumber: '1500',
+                streetName: 'Rua Padre Pedro Pinto',
+                municipality: 'Belo Horizonte',
+                municipalitySubdivision: 'Outro Bairro',
+                postalCode: '31570',
+                extendedPostalCode: '31570000',
+                countrySubdivisionCode: 'MG',
+              },
+            },
+            {
+              type: 'Point Address',
+              position: { lat: -19.81245, lon: -43.96306 },
+              address: {
+                streetNumber: '1500',
+                streetName: 'Rua Padre Pedro Pinto',
+                municipality: 'Belo Horizonte',
+                municipalitySubdivision: 'Venda Nova',
+                postalCode: '31615',
+                extendedPostalCode: '31615310',
+                countrySubdivisionCode: 'MG',
+              },
+            },
+          ],
+        });
+      }
+      if (url.includes('api.tomtom.com/routing/1/calculateRoute/')) {
+        routedTomTomUrl = url;
+        return jsonResponse({ routes: [{ summary: { lengthInMeters: 7200 } }] });
+      }
+      return jsonResponse({}, 404);
+    },
+  });
+
+  assertEquals(ttRes.provider, 'tomtom');
+  assert(routedTomTomUrl.includes(':-19.81245,-43.96306/json'));
+
+  let routedGeoUrl = '';
+  const geoRes = await calculateShippingQuote({
+    address: vendaNovaAddr,
+    tomtomApiKey: 'tt-key',
+    geoapifyApiKey: 'geo-key',
+    fetchImpl: async (input) => {
+      const url = getRequestUrl(input);
+      if (url.includes('api.tomtom.com')) {
+        return jsonResponse({ results: [] });
+      }
+      if (url.includes('api.geoapify.com/v1/geocode/search')) {
+        return jsonResponse({
+          results: [
+            {
+              result_type: 'building',
+              lat: -19.8211,
+              lon: -43.9528,
+              street: 'Rua Padre Pedro Pinto',
+              housenumber: '1500',
+              suburb: 'Outro',
+              city: 'Belo Horizonte',
+              state_code: 'MG',
+              postcode: '31570-000',
+            },
+            {
+              result_type: 'building',
+              lat: -19.81245,
+              lon: -43.96306,
+              street: 'Rua Padre Pedro Pinto',
+              housenumber: '1500',
+              suburb: 'Venda Nova',
+              city: 'Belo Horizonte',
+              state_code: 'MG',
+              postcode: '31615-310',
+            },
+          ],
+        });
+      }
+      if (url.includes('api.geoapify.com/v1/routing')) {
+        routedGeoUrl = url;
+        return jsonResponse({ features: [{ properties: { distance: 7350 } }] });
+      }
+      return jsonResponse({}, 404);
+    },
+  });
+
+  assertEquals(geoRes.provider, 'geoapify');
+  const geoParsed = new URL(routedGeoUrl);
+  assertEquals(
+    geoParsed.searchParams.get('waypoints'),
+    `${OFFICIAL_ORIGIN.lat},${OFFICIAL_ORIGIN.lng}|-19.81245,-43.96306`,
+  );
 });
