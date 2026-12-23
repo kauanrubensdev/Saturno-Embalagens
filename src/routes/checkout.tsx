@@ -1173,9 +1173,8 @@ function AbacatePixPaymentScreen({
 
             <div className="flex justify-center pt-2">
               <div
-                className={`p-4 rounded-2xl border bg-white inline-block shadow-sm transition-opacity ${
-                  isExpired ? 'opacity-30 grayscale' : 'opacity-100'
-                }`}
+                className={`p-4 rounded-2xl border bg-white inline-block shadow-sm transition-opacity ${isExpired ? 'opacity-30 grayscale' : 'opacity-100'
+                  }`}
               >
                 {qrImageSrc ? (
                   <img
@@ -1218,11 +1217,10 @@ function AbacatePixPaymentScreen({
                 type="button"
                 onClick={handleCopyCode}
                 disabled={isExpired}
-                className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                  copied
+                className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${copied
                     ? 'bg-green-600 text-white hover:bg-green-700'
                     : 'text-white hover:opacity-90'
-                }`}
+                  }`}
                 style={{
                   backgroundColor: copied ? '#16a34a' : 'var(--primary)',
                 }}
@@ -2317,12 +2315,12 @@ export function CheckoutPage() {
     setAbacatePixState((prev) =>
       prev
         ? {
-            ...prev,
-            pixId: typeof pixData?.id === 'string' ? pixData.id : prev.pixId,
-            brCode: regeneratedBrCode,
-            qrCodeBase64: pixData?.brCodeBase64 || null,
-            expiresAt: pixData?.expiresAt || null,
-          }
+          ...prev,
+          pixId: typeof pixData?.id === 'string' ? pixData.id : prev.pixId,
+          brCode: regeneratedBrCode,
+          qrCodeBase64: pixData?.brCodeBase64 || null,
+          expiresAt: pixData?.expiresAt || null,
+        }
         : null
     );
 
@@ -2555,26 +2553,26 @@ export function CheckoutPage() {
 
         const serverItems = Array.isArray(createOrderRes?.items)
           ? createOrderRes.items.map((it) => ({
-              product_name:
-                typeof it.product_name === 'string' && it.product_name
-                  ? it.product_name
-                  : 'Produto',
-              product_price: Number(it.product_price ?? 0),
-              quantity: Number(it.quantity ?? 1),
-              total_price: Number(it.total_price ?? 0),
-            }))
+            product_name:
+              typeof it.product_name === 'string' && it.product_name
+                ? it.product_name
+                : 'Produto',
+            product_price: Number(it.product_price ?? 0),
+            quantity: Number(it.quantity ?? 1),
+            total_price: Number(it.total_price ?? 0),
+          }))
           : checkoutItems.map((it) => {
-              const unitPrice =
-                typeof it.selected_price === 'number' && it.selected_price > 0
-                  ? it.selected_price
-                  : Number(it.product?.price ?? 0);
-              return {
-                product_name: it.product?.name || 'Produto',
-                product_price: unitPrice,
-                quantity: it.quantity,
-                total_price: unitPrice * it.quantity,
-              };
-            });
+            const unitPrice =
+              typeof it.selected_price === 'number' && it.selected_price > 0
+                ? it.selected_price
+                : Number(it.product?.price ?? 0);
+            return {
+              product_name: it.product?.name || 'Produto',
+              product_price: unitPrice,
+              quantity: it.quantity,
+              total_price: unitPrice * it.quantity,
+            };
+          });
 
         const narrowedOrderData: CompletedOrderData = {
           id: narrowedOrderId,
@@ -2669,7 +2667,7 @@ export function CheckoutPage() {
         if (changeMethodErr) {
           throw new Error(
             'Não foi possível atualizar a forma de pagamento do pedido. ' +
-              changeMethodErr.message
+            changeMethodErr.message
           );
         }
 
@@ -3712,53 +3710,53 @@ export function CheckoutPage() {
     unavailableBadge?: string | undefined;
     badge?: string | undefined;
   }[] = [
-    {
-      id: 'abacate_pix',
-      title: 'PIX',
-      description: 'Pagamento instantâneo via PIX com QR Code e Copia e Cola.',
-      icon: <QrCode className="w-4 h-4 text-primary" />,
-      isAvailable: paymentConfig.pix_enabled,
-      badge: 'Instantâneo',
-    },
-    {
-      id: 'card',
-      title: 'Cartão',
-      description: 'Pague com cartão de crédito ou débito.',
-      icon: <CreditCard className="w-4 h-4 text-primary" />,
-      isAvailable: paymentConfig.card_enabled,
-    },
-    {
-      id: 'apple_pay',
-      title: 'Apple Pay',
-      description: 'Pague rapidamente usando Apple Pay.',
-      icon: <ApplePayIcon className="w-4 h-4 text-primary" />,
-      isAvailable: paymentConfig.apple_pay_enabled,
-      badge: 'Carteira Digital',
-    },
-    {
-      id: 'google_pay',
-      title: 'Google Pay',
-      description: 'Pague rapidamente usando Google Pay.',
-      icon: <GooglePayIcon className="w-4 h-4 text-primary" />,
-      isAvailable: paymentConfig.google_pay_enabled,
-      badge: 'Carteira Digital',
-    },
-    {
-      id: 'boleto',
-      title: 'Boleto',
-      description: 'Gere seu boleto e realize o pagamento.',
-      icon: <FileText className="w-4 h-4 text-primary" />,
-      isAvailable: paymentConfig.boleto_enabled,
-    },
-    {
-      id: 'cash_on_delivery',
-      title: 'Dinheiro na entrega',
-      description: 'Pague em dinheiro no recebimento ou retirada.',
-      icon: <Banknote className="w-4 h-4 text-primary" />,
-      isAvailable: paymentConfig.cash_on_delivery_enabled,
-      badge: 'No Recebimento',
-    },
-  ];
+      {
+        id: 'abacate_pix',
+        title: 'PIX',
+        description: 'Pagamento instantâneo via PIX com QR Code e Copia e Cola.',
+        icon: <QrCode className="w-4 h-4 text-primary" />,
+        isAvailable: paymentConfig.pix_enabled,
+        badge: 'Instantâneo',
+      },
+      {
+        id: 'card',
+        title: 'Cartão',
+        description: 'Pague com cartão de crédito ou débito.',
+        icon: <CreditCard className="w-4 h-4 text-primary" />,
+        isAvailable: paymentConfig.card_enabled,
+      },
+      {
+        id: 'apple_pay',
+        title: 'Apple Pay',
+        description: 'Pague rapidamente usando Apple Pay.',
+        icon: <ApplePayIcon className="w-4 h-4 text-primary" />,
+        isAvailable: paymentConfig.apple_pay_enabled,
+        badge: 'Carteira Digital',
+      },
+      {
+        id: 'google_pay',
+        title: 'Google Pay',
+        description: 'Pague rapidamente usando Google Pay.',
+        icon: <GooglePayIcon className="w-4 h-4 text-primary" />,
+        isAvailable: paymentConfig.google_pay_enabled,
+        badge: 'Carteira Digital',
+      },
+      {
+        id: 'boleto',
+        title: 'Boleto',
+        description: 'Gere seu boleto e realize o pagamento.',
+        icon: <FileText className="w-4 h-4 text-primary" />,
+        isAvailable: paymentConfig.boleto_enabled,
+      },
+      {
+        id: 'cash_on_delivery',
+        title: 'Dinheiro na entrega',
+        description: 'Pague em dinheiro no recebimento ou retirada.',
+        icon: <Banknote className="w-4 h-4 text-primary" />,
+        isAvailable: paymentConfig.cash_on_delivery_enabled,
+        badge: 'No Recebimento',
+      },
+    ];
 
   const availablePaymentOptions = paymentOptions.filter((opt) => opt.isAvailable);
 
@@ -3836,29 +3834,26 @@ export function CheckoutPage() {
                 <>
                   {/* Delivery / Pickup radio buttons */}
                   <div
-                    className={`grid gap-3 mb-6 ${
-                      deliveryConfig.delivery_enabled && deliveryConfig.pickup_enabled
+                    className={`grid gap-3 mb-6 ${deliveryConfig.delivery_enabled && deliveryConfig.pickup_enabled
                         ? 'grid-cols-1 sm:grid-cols-2'
                         : 'grid-cols-1'
-                    }`}
+                      }`}
                   >
                     {deliveryConfig.delivery_enabled && (
                       <button
                         type="button"
                         onClick={() => setDeliveryType('delivery')}
-                        className={`p-4 rounded-xl border text-left flex items-start gap-3 transition-all cursor-pointer ${
-                          deliveryType === 'delivery'
+                        className={`p-4 rounded-xl border text-left flex items-start gap-3 transition-all cursor-pointer ${deliveryType === 'delivery'
                             ? 'border-primary ring-2 ring-primary/20'
                             : 'border-border hover:border-border/80'
-                        }`}
+                          }`}
                         style={{ backgroundColor: 'var(--card)' }}
                       >
                         <div
-                          className={`w-5 h-5 rounded-full border flex items-center justify-center mt-0.5 flex-shrink-0 ${
-                            deliveryType === 'delivery'
+                          className={`w-5 h-5 rounded-full border flex items-center justify-center mt-0.5 flex-shrink-0 ${deliveryType === 'delivery'
                               ? 'border-primary bg-primary text-white'
                               : 'border-muted-foreground/40'
-                          }`}
+                            }`}
                         >
                           {deliveryType === 'delivery' && <Check className="w-3 h-3 stroke-[3]" />}
                         </div>
@@ -3881,19 +3876,17 @@ export function CheckoutPage() {
                       <button
                         type="button"
                         onClick={() => setDeliveryType('pickup')}
-                        className={`p-4 rounded-xl border text-left flex items-start gap-3 transition-all cursor-pointer ${
-                          deliveryType === 'pickup'
+                        className={`p-4 rounded-xl border text-left flex items-start gap-3 transition-all cursor-pointer ${deliveryType === 'pickup'
                             ? 'border-primary ring-2 ring-primary/20'
                             : 'border-border hover:border-border/80'
-                        }`}
+                          }`}
                         style={{ backgroundColor: 'var(--card)' }}
                       >
                         <div
-                          className={`w-5 h-5 rounded-full border flex items-center justify-center mt-0.5 flex-shrink-0 ${
-                            deliveryType === 'pickup'
+                          className={`w-5 h-5 rounded-full border flex items-center justify-center mt-0.5 flex-shrink-0 ${deliveryType === 'pickup'
                               ? 'border-primary bg-primary text-white'
                               : 'border-muted-foreground/40'
-                          }`}
+                            }`}
                         >
                           {deliveryType === 'pickup' && <Check className="w-3 h-3 stroke-[3]" />}
                         </div>
@@ -3985,11 +3978,10 @@ export function CheckoutPage() {
                           {addresses.map((addr) => (
                             <label
                               key={addr.id}
-                              className={`p-3.5 rounded-xl border flex items-start gap-3 cursor-pointer transition-all ${
-                                selectedAddressId === addr.id
+                              className={`p-3.5 rounded-xl border flex items-start gap-3 cursor-pointer transition-all ${selectedAddressId === addr.id
                                   ? 'border-primary bg-primary/5'
                                   : 'border-border hover:border-border/80'
-                              }`}
+                                }`}
                             >
                               <input
                                 type="radio"
@@ -4304,11 +4296,10 @@ export function CheckoutPage() {
                       <label
                         key={opt.id}
                         htmlFor={`payment-option-${opt.id}`}
-                        className={`w-full p-4 rounded-xl border text-left flex items-start gap-3.5 transition-all select-none cursor-pointer ${
-                          isSelected
+                        className={`w-full p-4 rounded-xl border text-left flex items-start gap-3.5 transition-all select-none cursor-pointer ${isSelected
                             ? 'border-primary ring-2 ring-primary/20 bg-primary/5'
                             : 'border-border hover:border-border/80 bg-card'
-                        }`}
+                          }`}
                       >
                         <input
                           type="radio"
@@ -4322,11 +4313,10 @@ export function CheckoutPage() {
 
                         {/* Custom Radio Indicator */}
                         <div
-                          className={`w-5 h-5 rounded-full border flex items-center justify-center mt-0.5 flex-shrink-0 transition-colors ${
-                            isSelected
+                          className={`w-5 h-5 rounded-full border flex items-center justify-center mt-0.5 flex-shrink-0 transition-colors ${isSelected
                               ? 'border-primary bg-primary text-white'
                               : 'border-muted-foreground/40 bg-card'
-                          }`}
+                            }`}
                         >
                           {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
                         </div>
@@ -4521,12 +4511,12 @@ export function CheckoutPage() {
                     {deliveryType === 'pickup'
                       ? 'Retirada'
                       : (() => {
-                          const distLabel = formatDistanceKmBRL(
-                            calculatedShipping.distance_km,
-                            calculatedShipping.distance_meters
-                          );
-                          return distLabel ? `Entrega (${distLabel})` : 'Entrega';
-                        })()}
+                        const distLabel = formatDistanceKmBRL(
+                          calculatedShipping.distance_km,
+                          calculatedShipping.distance_meters
+                        );
+                        return distLabel ? `Entrega (${distLabel})` : 'Entrega';
+                      })()}
                   </span>
                   {deliveryType === 'pickup' ? (
                     <span className="text-success font-semibold">Grátis</span>
