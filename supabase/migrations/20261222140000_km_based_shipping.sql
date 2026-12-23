@@ -1,5 +1,5 @@
 -- ==============================================================================
--- MIGRATION (FASE 1 — ADITIVA E PREPARATÓRIA EM POSTGRESQL 17):
+-- FASE 1: preparar o checkout transacional e restringir a baixa de estoque.
 --            Frete por Km (TomTom + Geoapify), Cotações Efêmeras, Checkout Atômico,
 --            Idempotência, Variações em cart_items, Snapshots de settings e
 --            Correção de Estoque de Variações
@@ -17,12 +17,11 @@
 --     exigem `is_admin()` (somente administrador), enquanto `public.orders`
 --     (INSERT) usa `is_owner(user_id)`. Portanto, o checkout legado direto do
 --     cliente NÃO funciona integralmente em produção durante a transição.
---   - Esta Fase 1 NÃO assume checkout legado funcional completo; ela apenas
---     prepara ADITIVAMENTE as novas tabelas (`shipping_quotes`,
+--   - Esta Fase 1 NÃO assume checkout legado funcional completo. Prepara as tabelas (shipping_quotes,
 --     `settings_migration_snapshots`), colunas, snapshots de `settings` e RPCs
 --     atômicas antes do deploy imediato das Edge Functions + novo Frontend.
---   - O cutover restritivo de RLS em `orders` e a revogação final de
---     `decrement_checkout_stock` ficam isolados na FASE 2
+--   - Pausar o checkout antigo antes da Fase 1 e reabrir somente com o novo frontend.
+--     A baixa direta fica restrita nesta fase. O cutover de RLS em orders fica na FASE 2
 --     (20261223120000_km_based_shipping_rls_cutover.sql), aplicada manualmente
 --     após validar Fase 1 (`scripts/verify-post-fase1.sql`), Edge Functions e Frontend.
 --
@@ -648,17 +647,9 @@ END $$;
 
 
 -- ------------------------------------------------------------------------------
--- 6. Preparação aditiva antes do cutover de RLS (FASE 1)
---    Em produção, order_items e stock_movements já exigem is_admin(), logo o
---    checkout legado direto do cliente NÃO funciona integralmente durante a
---    transição. Esta Fase 1 apenas prepara as estruturas aditivas antes do
---    deploy imediato das Edge Functions + novo Frontend e NÃO altera a policy
---    de INSERT em orders ("Clientes criam pedidos") nem revoga o GRANT de
---    decrement_checkout_stock aqui; o cutover restritivo ocorre apenas na FASE 2
---    (20261223120000_km_based_shipping_rls_cutover.sql).
---    Atualiza decrement_checkout_stock apenas para definir bypass transacional
---    local compatível com prevent_direct_stock_change(), mantendo validações e
---    o GRANT existente até a aplicação da Fase 2.
+-- 6. Bloquear chamadas de clientes antes de liberar o novo checkout.
+-- O frontend antigo chama esta RPC depois de inserir o pedido e seus itens.
+-- Manter o checkout pausado durante a troca, inclusive em caso de rollback.
 -- ------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.decrement_checkout_stock(
   p_product_id UUID,
@@ -762,8 +753,22 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) TO service_role;
+
+-- Falhar antes do COMMIT se alguma role ainda herdar acesso de outro grupo.
+DO $stock_acl$
+DECLARE
+  fn CONSTANT regprocedure := 'public.decrement_checkout_stock(uuid,integer,uuid)'::regprocedure;
+BEGIN
+  IF has_function_privilege('public', fn, 'EXECUTE')
+     OR has_function_privilege('anon', fn, 'EXECUTE')
+     OR has_function_privilege('authenticated', fn, 'EXECUTE')
+     OR NOT has_function_privilege('service_role', fn, 'EXECUTE') THEN
+    RAISE EXCEPTION 'STOCK_RPC_PRIVILEGES_INVALID';
+  END IF;
+END;
+$stock_acl$;
 
 
 -- ------------------------------------------------------------------------------

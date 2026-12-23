@@ -691,6 +691,17 @@ FROM (
       )
     ),
     'SECURITY DEFINER + service_role-only execution'
+  UNION ALL
+  SELECT 6, 'legacy_stock_rpc_restricted',
+    COALESCE((
+      SELECT NOT has_function_privilege('public', p.oid, 'EXECUTE')
+         AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
+         AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+         AND has_function_privilege('service_role', p.oid, 'EXECUTE')
+      FROM pg_proc p
+      WHERE p.oid = to_regprocedure('public.decrement_checkout_stock(uuid,integer,uuid)')
+    ), false),
+    'Legacy stock RPC restricted before cutover'
 ) s
 ORDER BY s.sort_ord ASC;
 

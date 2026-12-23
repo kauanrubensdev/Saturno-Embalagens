@@ -160,12 +160,9 @@ BEGIN
 END $$;
 
 -- ------------------------------------------------------------------------------
--- 3. Restaurar execução de decrement_checkout_stock para authenticated
---    (conforme baseline pré-Fase 1; sem presumir fluxo cliente completo em
---    order_items/stock_movements, que seguem exclusivos de administrador)
--- ------------------------------------------------------------------------------
-REVOKE ALL ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) TO authenticated;
+-- 3. Preservar a baixa exclusiva do servidor, mesmo em rollback.
+REVOKE ALL ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) TO service_role;
 
 -- ------------------------------------------------------------------------------
 -- 4. Restaurar política de INSERT em orders e explicitar escopo admin-only

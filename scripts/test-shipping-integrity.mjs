@@ -1982,11 +1982,7 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2, Rollbacks & Verify Scr
       sql,
       /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.create_ecommerce_order_atomic\([\s\S]*?\)\s+TO\s+service_role/i,
     );
-    // Fase 1 preserves existing decrement_checkout_stock grant until Fase 2 cutover
-    assert.match(
-      sql,
-      /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+TO\s+authenticated/i,
-    );
+
 
     // Locking, deterministic ORDER BY, and VARIANT_REQUIRED inside create_ecommerce_order_atomic
     const atomicFn = extractCreateFunctionBlock(sql, 'create_ecommerce_order_atomic');
@@ -2132,7 +2128,13 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2, Rollbacks & Verify Scr
     assert.match(activeRb1, /CREATE\s+POLICY\s+"Clientes criam pedidos"[\s\S]*?public\.is_owner\(\s*user_id\s*\)/i);
 
     assert.match(activeRb2, /CREATE\s+POLICY\s+"Clientes criam pedidos"[\s\S]*?public\.is_owner\(\s*user_id\s*\)/i);
-    assert.match(activeRb2, /GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.decrement_checkout_stock\(UUID,\s*INTEGER,\s*UUID\)\s+TO\s+authenticated/i);
+    assert.match(stripSqlComments(sql), /RAISE EXCEPTION 'STOCK_RPC_PRIVILEGES_INVALID'/);
+    // Both migrations and both rollbacks must preserve the restriction.
+    for (const active of [stripSqlComments(sql), stripSqlComments(fase2Sql), activeRb1, activeRb2]) {
+      assert.match(active, /REVOKE ALL ON FUNCTION public\.decrement_checkout_stock\(UUID, INTEGER, UUID\) FROM PUBLIC, anon, authenticated;/i);
+      assert.match(active, /GRANT EXECUTE ON FUNCTION public\.decrement_checkout_stock\(UUID, INTEGER, UUID\) TO service_role;/i);
+      assert.doesNotMatch(active, /GRANT\s+[^;]*decrement_checkout_stock[^;]*\bTO\b[^;]*\b(PUBLIC|anon|authenticated)\b/i);
+    }
 
     // No double decrement / double restock on variants in RPCs
     const atomicFn = extractCreateFunctionBlock(sql, 'create_ecommerce_order_atomic');

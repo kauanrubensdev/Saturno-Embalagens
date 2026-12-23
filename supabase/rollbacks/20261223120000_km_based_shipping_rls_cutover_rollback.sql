@@ -71,10 +71,9 @@ BEGIN
   END IF;
 END $$;
 
--- 3. decrement_checkout_stock: restaurar GRANT pré-cutover para authenticated
---    (sem presumir checkout legado completo enquanto order_items exigir is_admin())
-REVOKE ALL ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) TO authenticated;
+-- 3. Preservar a baixa exclusiva do servidor, mesmo em rollback.
+REVOKE ALL ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.decrement_checkout_stock(UUID, INTEGER, UUID) TO service_role;
 
 -- 4. Recarregar schema cache do PostgREST
 NOTIFY pgrst, 'reload schema';
