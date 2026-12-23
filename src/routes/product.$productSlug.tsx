@@ -5,6 +5,7 @@ import { useCart } from '@/hooks/useCart';
 import { useAuth } from '@/hooks/useAuth';
 import { Header } from '@/components/customer/Header';
 import { Footer } from '@/components/customer/Footer';
+import { ProductShipping } from '@/components/customer/ProductShipping';
 import { ProductGallery } from '@/components/customer/ProductGallery';
 import { toast } from 'sonner';
 
@@ -773,25 +774,7 @@ function ProductDetailPage() {
                 </button>
               </div>
 
-              {/* Pickup Notice */}
-              <div className="mt-5 p-4 rounded-xl border" style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}>
-                <div className="flex items-start gap-3">
-                  <div className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0" style={{ backgroundColor: 'var(--muted)' }}>
-                    <svg className="w-4 h-4" style={{ color: 'var(--primary)' }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                    </svg>
-                  </div>
-                  <div>
-                    <p className="text-xs sm:text-sm font-semibold mb-0.5" style={{ color: 'var(--foreground)' }}>
-                      Entrega e Retirada no Local
-                    </p>
-                    <p className="text-xs leading-relaxed" style={{ color: 'var(--muted-foreground)' }}>
-                      Retirada disponível em Santa Luzia - MG ou entrega direta em seu endereço.
-                    </p>
-                  </div>
-                </div>
-              </div>
+              <ProductShipping key={productSlug} />
             </div>
           </div>
 

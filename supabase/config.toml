@@ -1,1 +1,5 @@
 project_id = "hlgcnxbtfrififuwtykx"
+
+# Public estimate only. Checkout and order creation still require authentication.
+[functions.estimate-shipping]
+verify_jwt = false
