@@ -4,6 +4,9 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 // ── Types ────────────────────────────────────────────────────────────────────
 
 interface AbacateWebhookData {
+  transparent?: AbacateWebhookData;
+  devMode?: boolean;
+  payerInformation?: { method?: string };
   id?: string;
   status?: string;
   amount?: number;
@@ -180,8 +183,10 @@ serve(async (req: Request) => {
   // Extract event metadata
   const eventType = payload.event || payload.event_type || payload.type || 'unknown';
   const rawEventId = payload.id || payload.event_id || payload.eventId;
-  const pixId = payload.data?.id;
-  const devMode = payload.devMode ?? payload.data?.devMode ?? false;
+  // v2 nests the charge. Older events expose its fields directly under data.
+  const charge = payload.data?.transparent ?? payload.data;
+  const pixId = charge?.id;
+  const devMode = payload.devMode ?? charge?.devMode ?? false;
 
   console.log(`[ABACATEPAY-WEBHOOK] Evento recebido: type="${eventType}", pixId="${pixId || 'N/A'}", devMode=${devMode}, rawBody_len=${rawBody.length}`);
 
@@ -200,11 +205,11 @@ serve(async (req: Request) => {
   // 2. data.metadata.orderId / order_id / pedidoId
   // 3. top-level metadata.*
   const orderIdFromPayload =
-    payload.data?.externalId ||
-    payload.data?.external_id ||
-    payload.data?.metadata?.orderId ||
-    payload.data?.metadata?.order_id ||
-    payload.data?.metadata?.pedidoId ||
+    charge?.externalId ||
+    charge?.external_id ||
+    charge?.metadata?.orderId ||
+    charge?.metadata?.order_id ||
+    charge?.metadata?.pedidoId ||
     payload.metadata?.orderId ||
     payload.metadata?.order_id;
 
@@ -220,13 +225,14 @@ serve(async (req: Request) => {
       payment_status: string;
       status: string;
       abacate_pix_id: string | null;
+      total: number;
     } | null = null;
 
     // Strategy 1: look up by order UUID from payload
     if (orderIdFromPayload && typeof orderIdFromPayload === 'string') {
       const { data: orderById, error: orderByIdErr } = await supabaseClient
         .from('orders')
-        .select('id, payment_method, payment_status, status, abacate_pix_id')
+        .select('id, payment_method, payment_status, status, abacate_pix_id, total')
         .eq('id', orderIdFromPayload)
         .maybeSingle();
 
@@ -242,7 +248,7 @@ serve(async (req: Request) => {
     if (!targetOrder && pixId && typeof pixId === 'string') {
       const { data: orderByPixId, error: orderByPixErr } = await supabaseClient
         .from('orders')
-        .select('id, payment_method, payment_status, status, abacate_pix_id')
+        .select('id, payment_method, payment_status, status, abacate_pix_id, total')
         .eq('abacate_pix_id', pixId)
         .maybeSingle();
 
@@ -251,6 +257,26 @@ serve(async (req: Request) => {
       } else if (orderByPixId) {
         targetOrder = orderByPixId;
         console.log(`[ABACATEPAY-WEBHOOK] Pedido localizado via abacate_pix_id (${pixId}): ${targetOrder.id}`);
+      }
+    }
+
+    if (eventType === 'transparent.completed') {
+      const apiKey = Deno.env.get('ABACATEPAY_API_KEY')?.trim().replace(/^["']|["']$/g, '');
+      if (devMode !== !!apiKey?.startsWith('abc_dev_') ||
+          (charge?.devMode != null && charge.devMode !== devMode)) {
+        return Response.json({ error: 'PIX_ENVIRONMENT_MISMATCH' }, { status: 409 });
+      }
+      // A delivery may race with persistence of the provider ID. Allow a retry.
+      if (!targetOrder || !targetOrder.abacate_pix_id) {
+        return Response.json({ error: 'PIX_NOT_LINKED' }, { status: 503 });
+      }
+      const method = payload.data?.payerInformation?.method;
+      if (targetOrder.payment_method !== 'abacate_pix' || pixId !== targetOrder.abacate_pix_id ||
+          (charge?.externalId && charge.externalId !== targetOrder.id) ||
+          (method && method !== 'PIX') || charge?.status !== 'PAID' ||
+          !Number.isSafeInteger(charge.amount) || Number(charge.amount) <= 0 ||
+          charge.amount !== Math.round(Number(targetOrder.total) * 100)) {
+        return Response.json({ error: 'PIX_DETAILS_MISMATCH' }, { status: 409 });
       }
     }
 
@@ -266,17 +292,11 @@ serve(async (req: Request) => {
       });
 
     if (insertEventError) {
-      // Postgres error 23505 is unique_violation (PRIMARY KEY collision)
-      if (insertEventError.code === '23505' || insertEventError.message?.includes('duplicate key')) {
-        console.log(`[ABACATEPAY-WEBHOOK] Evento ${eventId} já foi processado anteriormente (idempotência garantida).`);
-        return new Response(
-          JSON.stringify({ received: true, already_processed: true }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+      if (insertEventError.code !== '23505') throw insertEventError;
+      // A previous attempt may have recorded the event but failed before the update.
+      if (eventType !== 'transparent.completed' || targetOrder?.payment_status === 'paid') {
+        return Response.json({ received: true, already_processed: true });
       }
-
-      console.error('[ABACATEPAY-WEBHOOK] Erro ao registrar evento na tabela de auditoria:', insertEventError.message);
-      // Non-blocking: continue processing order update
     }
 
     // ── 7. Process Order Status based on Event Type ──────────────────────────
@@ -306,20 +326,30 @@ serve(async (req: Request) => {
         );
       }
 
-      // Update payment_status to 'paid'
-      const { error: updateOrderErr } = await supabaseClient
+      if (!['pending', 'failed'].includes(targetOrder.payment_status)) {
+        return Response.json({ received: true, updated: false });
+      }
+      const { data: updated, error: updateOrderErr } = await supabaseClient
         .from('orders')
         .update({
           payment_status: 'paid',
           updated_at: new Date().toISOString(),
         })
-        .eq('id', targetOrder.id);
+        .eq('id', targetOrder.id)
+        .eq('payment_method', 'abacate_pix')
+        .eq('abacate_pix_id', targetOrder.abacate_pix_id)
+        .eq('total', targetOrder.total)
+        .eq('payment_status', targetOrder.payment_status)
+        .neq('status', 'cancelled')
+        .select('id')
+        .maybeSingle();
 
       if (updateOrderErr) {
         console.error(`[ABACATEPAY-WEBHOOK] Erro ao atualizar status do pedido ${targetOrder.id}:`, updateOrderErr.message);
         throw updateOrderErr;
       }
 
+      if (!updated) return Response.json({ error: 'ORDER_CHANGED' }, { status: 503 });
       console.log(`[ABACATEPAY-WEBHOOK] ✓ Pedido ${targetOrder.id} marcado como PAID com sucesso (evento: ${eventType}, devMode: ${devMode}).`);
     } else {
       console.log(`[ABACATEPAY-WEBHOOK] Evento '${eventType}' registrado para o pedido ${targetOrder.id}. Nenhuma alteração de status necessária.`);
