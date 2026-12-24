@@ -66,6 +66,8 @@
 
   /* Semantic Colors */
   --background: #F5F5DC;
+  --store-ink: #001621;
+  --store-emphasis: #a72d00;
   --foreground: #001621;
   --primary: #FF4103;
   --primary-foreground: #ffffff;
@@ -148,6 +150,8 @@
 [data-theme="dark"],
 html:not([data-theme]) {
   --background: #001621;
+  --store-ink: #001621;
+  --store-emphasis: #ff784c;
   --foreground: #F5F5DC;
   --primary: #FF4103;
   --primary-foreground: #ffffff;

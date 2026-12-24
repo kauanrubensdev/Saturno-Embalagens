@@ -150,7 +150,7 @@ export function ProductGallery({ images, productName }: ProductGalleryProps) {
       {/* ── MAIN LARGE IMAGE CONTAINER ── */}
       <div className="flex-1 flex flex-col gap-3 min-w-0">
         <div
-          className="group relative rounded-3xl overflow-hidden border aspect-square sm:aspect-auto sm:min-h-[420px] md:min-h-[460px] flex items-center justify-center bg-card shadow-xs transition-all duration-300"
+          className="group relative rounded-3xl overflow-hidden border aspect-square sm:aspect-auto sm:h-[420px] md:h-[460px] flex items-center justify-center bg-card shadow-xs transition-all duration-300"
           style={{ borderColor: 'var(--border)' }}
         >
           {hasError ? (
@@ -166,7 +166,7 @@ export function ProductGallery({ images, productName }: ProductGalleryProps) {
               decoding="async"
               alt={`${productName} - Imagem ${selectedIndex + 1}`}
               onError={() => setHasError(true)}
-              className="w-full h-full object-contain sm:object-cover max-h-[500px] md:max-h-[540px] transition-transform duration-300 group-hover:scale-[1.02]"
+              className="w-full h-full object-contain max-h-[500px] md:max-h-[540px] transition-transform duration-300 group-hover:scale-[1.02]"
             />
           )}
 
@@ -180,7 +180,7 @@ export function ProductGallery({ images, productName }: ProductGalleryProps) {
                   handlePrev();
                 }}
                 aria-label="Imagem anterior"
-                className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/40 hover:bg-black/70 text-white backdrop-blur-xs flex items-center justify-center transition-all opacity-0 group-hover:opacity-100 focus:opacity-100 shadow-md cursor-pointer hover:scale-105"
+                className="absolute left-3 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/40 hover:bg-black/70 text-white backdrop-blur-xs flex items-center justify-center transition-all opacity-100 md:opacity-0 group-hover:opacity-100 focus:opacity-100 shadow-md cursor-pointer hover:scale-105"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
@@ -192,7 +192,7 @@ export function ProductGallery({ images, productName }: ProductGalleryProps) {
                   handleNext();
                 }}
                 aria-label="Próxima imagem"
-                className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/40 hover:bg-black/70 text-white backdrop-blur-xs flex items-center justify-center transition-all opacity-0 group-hover:opacity-100 focus:opacity-100 shadow-md cursor-pointer hover:scale-105"
+                className="absolute right-3 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/40 hover:bg-black/70 text-white backdrop-blur-xs flex items-center justify-center transition-all opacity-100 md:opacity-0 group-hover:opacity-100 focus:opacity-100 shadow-md cursor-pointer hover:scale-105"
               >
                 <ChevronRight className="w-5 h-5" />
               </button>
