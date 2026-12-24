@@ -90,6 +90,9 @@ export function Footer() {
                   <span className="group-hover:opacity-80">Minha conta</span>
                 </Link>
               </li>
+              <li>
+                <Link to="/politicas" className="text-sm hover:underline">Termos, trocas e privacidade</Link>
+              </li>
             </ul>
           </div>
 
