@@ -1,3 +1,4 @@
+import { catalogHead } from '@/lib/storefront';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -54,6 +55,7 @@ export interface ProductSizeVariant {
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const Route = createFileRoute('/product/$productSlug')({
+  head: ({ params }) => catalogHead(params.productSlug, 'product'),
   component: ProductDetailPage,
 });
 
@@ -114,29 +116,21 @@ function ProductDetailPage() {
 
       const productData = data as unknown as ProductDetail;
 
-      // 2. Safely fetch optional product_images
-      try {
-        const { data: imagesData, error: imagesError } = await supabase
-          .from('product_images')
+      // Gallery is optional. A variant failure must block purchase.
+      const [gallery, { data: variantsData, error: variantsError }] = await Promise.all([
+        Promise.resolve(supabase.from('product_images')
           .select('id, image_url, storage_path, sort_order, is_primary')
           .eq('product_id', productData.id)
-          .order('sort_order', { ascending: true });
-
-        if (!imagesError && imagesData && imagesData.length > 0) {
-          productData.product_images = imagesData as ProductImageRecord[];
-        }
-      } catch (imgErr) {
-        console.info('[PRODUCT-DETAIL] Optional product_images fetch note:', imgErr);
+          .order('sort_order', { ascending: true })).catch(() => null),
+        supabase.from('product_variants')
+          .select('id, name, sku, price, stock_quantity, is_active, sort_order')
+          .eq('product_id', productData.id)
+          .eq('is_active', true)
+          .order('sort_order', { ascending: true }),
+      ]);
+      if (gallery?.data?.length && !gallery.error) {
+        productData.product_images = gallery.data as ProductImageRecord[];
       }
-
-      // 3. Fetch product_variants (do not fail-open on error for variant-enabled catalogs)
-      const { data: variantsData, error: variantsError } = await supabase
-        .from('product_variants')
-        .select('id, name, sku, price, stock_quantity, is_active, sort_order')
-        .eq('product_id', productData.id)
-        .eq('is_active', true)
-        .order('sort_order', { ascending: true });
-
       if (variantsError) {
         console.error('[PRODUCT-DETAIL] product_variants fetch error:', variantsError);
         setErrorType('error');

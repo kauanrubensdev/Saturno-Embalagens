@@ -3,6 +3,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useState } from 'react';
 
 export const Route = createFileRoute('/forgot-password')({
+  head: () => ({ meta: [{ name: 'robots', content: 'noindex, nofollow' }] }),
   component: ForgotPasswordPage,
 });
 
@@ -86,7 +87,7 @@ function ForgotPasswordPage() {
                 </label>
                 <input
                   type="email"
-                  value={email}
+                  autoComplete="email" value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
                   placeholder="seu@email.com"

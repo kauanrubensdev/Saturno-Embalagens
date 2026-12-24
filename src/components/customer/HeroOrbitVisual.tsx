@@ -1,7 +1,7 @@
 export function HeroOrbitVisual() {
   return (
     <div className="relative w-full max-w-[620px] aspect-square flex items-center justify-center p-4 select-none">
-      <svg
+      <svg aria-hidden="true"
         viewBox="0 0 700 700"
         width="100%"
         height="100%"
@@ -175,7 +175,10 @@ export function HeroOrbitVisual() {
               transform-origin: 350px 350px;
               animation: orbitParticleB 32s linear infinite !important;
             }
-          `}</style>
+            @media (prefers-reduced-motion: reduce) {
+            svg .scene-group, svg .scene-group * { animation: none !important; }
+          }
+        `}</style>
         </defs>
 
         {/* Fundo com Halo suave de iluminação (sem poluição visual) */}

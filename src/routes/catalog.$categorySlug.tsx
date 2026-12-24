@@ -1,3 +1,4 @@
+import { catalogHead, normalizeSearch, type Offer } from '@/lib/storefront';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -12,10 +13,12 @@ interface CategoryProduct {
   price: number;
   image_url: string | null;
   stock_quantity: number;
+  product_variants?: Offer[];
   category: { name: string; slug: string } | null;
 }
 
 export const Route = createFileRoute('/catalog/$categorySlug')({
+  head: ({ params }) => catalogHead(params.categorySlug, 'catalog'),
   component: CategoryPage,
 });
 
@@ -53,7 +56,8 @@ function CategoryPage() {
       // 2. Fetch products in this category
       const { data: productsData, error: productsError } = await supabase
         .from('products')
-        .select('id, name, slug, price, image_url, stock_quantity, category:categories(name, slug)')
+        .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity, price), category:categories(name, slug)')
+        .neq('slug', 'teste')
         .eq('is_active', true)
         .eq('category_id', categoryData.id)
         .order('name', { ascending: true });
@@ -78,7 +82,7 @@ function CategoryPage() {
 
   const filteredProducts = useMemo(() => {
     if (!search.trim()) return products;
-    return products.filter((p) => p.name.toLowerCase().includes(search.toLowerCase()));
+    return products.filter((p) => normalizeSearch(p.name).includes(normalizeSearch(search)));
   }, [products, search]);
 
   return (
@@ -144,10 +148,11 @@ function CategoryPage() {
             </div>
             <input
               type="text"
+              aria-label="Buscar produtos por nome"
               placeholder="Buscar nesta categoria..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-12 pr-10 py-3 rounded-xl border text-sm focus:outline-none transition-all"
+              className="w-full pl-12 pr-10 py-3 rounded-xl border text-base focus:outline-none transition-all"
               style={{ 
                 borderColor: 'var(--border)', 
                 backgroundColor: 'var(--card)',
@@ -181,7 +186,7 @@ function CategoryPage() {
         {/* Results count */}
         {!loading && !error && (
           <div className="flex items-center justify-between gap-4 mb-6">
-            <p className="text-xs sm:text-sm" style={{ color: 'var(--muted-foreground)' }}>
+            <p role="status" className="text-xs sm:text-sm" style={{ color: 'var(--muted-foreground)' }}>
               {filteredProducts.length > 0 
                 ? `${filteredProducts.length} produto${filteredProducts.length !== 1 ? 's' : ''} encontrado${filteredProducts.length !== 1 ? 's' : ''}`
                 : search ? 'Nenhum resultado' : 'Nenhum produto disponível'
@@ -357,8 +362,8 @@ function CategoryPage() {
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4 md:gap-6">
-            {filteredProducts.map((product) => (
-              <ProductCard key={product.id} product={product} />
+            {filteredProducts.map((product, index) => (
+              <ProductCard priority={index < 2} key={product.id} product={product} />
             ))}
           </div>
         )}

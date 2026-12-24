@@ -1,3 +1,4 @@
+import { type Offer } from '@/lib/storefront';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -16,6 +17,7 @@ import {
 
 export const Route = createFileRoute('/')({
   head: () => ({
+    links: [{ rel: 'canonical', href: 'https://www.saturnoembalagens.com.br/' }],
     meta: [
       { title: 'Saturno Embalagens | Santa Luzia, MG' },
       { name: 'description', content: 'Encontre embalagens para confeitaria e alimentos. Calcule o frete no produto ou escolha a retirada em Santa Luzia, MG.' },
@@ -31,7 +33,7 @@ interface FeaturedProduct {
   price: number;
   image_url: string | null;
   stock_quantity: number;
-  product_variants?: { is_active: boolean; stock_quantity: number }[];
+  product_variants?: Offer[];
   category: { name: string } | null;
 }
 
@@ -56,7 +58,8 @@ function Index() {
       setProductsError(false);
       const { data, error } = await supabase
         .from('products')
-        .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity), category:categories(name)')
+        .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity, price), category:categories(name)')
+        .neq('slug', 'teste')
         .eq('is_active', true)
         .eq('is_featured', true)
         .limit(8);

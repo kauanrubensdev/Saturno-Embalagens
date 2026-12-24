@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router';
 
 export function Footer() {
   const whatsappUrl =
-    'https://wa.me/5531994838720?text=Ol%C3%A1!%20Gostaria%20de%20fazer%20uma%20arte%20personalizada%20para%20minhas%20embalagens.';
+    'https://wa.me/5531994838720';
 
   return (
     <footer style={{ backgroundColor: 'var(--card)', borderTop: '1px solid var(--border)' }}>
@@ -79,7 +79,7 @@ export function Footer() {
               </li>
               <li>
                 <Link
-                  to="/login"
+                  to="/account"
                   className="text-sm no-underline transition-colors inline-flex items-center gap-1.5 group"
                   style={{ color: 'var(--muted-foreground)' }}
                 >

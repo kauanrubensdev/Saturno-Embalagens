@@ -5,6 +5,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 
 export const Route = createFileRoute('/reset-password')({
+  head: () => ({ meta: [{ name: 'robots', content: 'noindex, nofollow' }] }),
   component: ResetPasswordPage,
 });
 
@@ -168,7 +169,7 @@ function ResetPasswordPage() {
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
-                    value={password}
+                    autoComplete="new-password" value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
                     disabled={isTokenInvalid || loading}
@@ -186,7 +187,6 @@ function ResetPasswordPage() {
                     title={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
                     className="absolute inset-y-0 right-0 flex items-center justify-center w-10 transition-opacity hover:opacity-70 disabled:opacity-30"
                     style={{ color: 'var(--muted-foreground)' }}
-                    tabIndex={-1}
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -200,7 +200,7 @@ function ResetPasswordPage() {
                 <div className="relative">
                   <input
                     type={showPasswordConfirm ? 'text' : 'password'}
-                    value={passwordConfirm}
+                    autoComplete="new-password" value={passwordConfirm}
                     onChange={(e) => setPasswordConfirm(e.target.value)}
                     required
                     disabled={isTokenInvalid || loading}
@@ -218,7 +218,6 @@ function ResetPasswordPage() {
                     title={showPasswordConfirm ? 'Ocultar senha' : 'Mostrar senha'}
                     className="absolute inset-y-0 right-0 flex items-center justify-center w-10 transition-opacity hover:opacity-70 disabled:opacity-30"
                     style={{ color: 'var(--muted-foreground)' }}
-                    tabIndex={-1}
                   >
                     {showPasswordConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
