@@ -280,6 +280,9 @@ function RegisterPage() {
                   </div>
                 </div>
 
+              <p className="mb-3 text-sm leading-relaxed text-muted-foreground">
+                Consulte os <a href="/politicas" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">termos de compra, trocas e privacidade<span className="sr-only"> (abre em nova aba)</span></a>.
+              </p>
                 <button
                   type="submit"
                   disabled={loading || googleLoading}
