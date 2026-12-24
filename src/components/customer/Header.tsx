@@ -185,7 +185,7 @@ export function Header({ showNav = false }: HeaderProps) {
           {/* Auth */}
           {!authReady ? (
             <div
-              className="h-9 w-20 rounded-xl animate-pulse"
+              className="h-9 w-48 rounded-xl animate-pulse"
               style={{ backgroundColor: 'var(--muted)' }}
             />
           ) : user ? (
@@ -194,7 +194,7 @@ export function Header({ showNav = false }: HeaderProps) {
               className="text-sm font-semibold px-4 py-2 rounded-xl no-underline transition-all duration-150 hover:opacity-90"
               style={{
                 backgroundColor: 'var(--primary)',
-                color: 'var(--primary-foreground)',
+                color: 'var(--store-ink)',
               }}
             >
               {isAdmin ? 'ADMIN' : (profile?.name ? profile.name.split(' ')[0] : 'Conta')}
@@ -217,7 +217,7 @@ export function Header({ showNav = false }: HeaderProps) {
                 className="inline-flex text-sm font-semibold px-4 py-2 rounded-xl no-underline transition-all duration-150 hover:opacity-90"
                 style={{
                   backgroundColor: 'var(--primary)',
-                  color: 'var(--primary-foreground)',
+                  color: 'var(--store-ink)',
                 }}
               >
                 Cadastrar
@@ -432,7 +432,7 @@ export function Header({ showNav = false }: HeaderProps) {
                     className="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold no-underline transition-all duration-150"
                     style={{
                       backgroundColor: 'var(--primary)',
-                      color: 'var(--primary-foreground)',
+                      color: 'var(--store-ink)',
                     }}
                   >
                     <div className="flex items-center gap-2.5">
@@ -467,7 +467,7 @@ export function Header({ showNav = false }: HeaderProps) {
                   className="flex items-center justify-center px-3 py-2 rounded-xl text-sm font-semibold no-underline transition-all duration-150"
                   style={{
                     backgroundColor: 'var(--primary)',
-                    color: 'var(--primary-foreground)',
+                    color: 'var(--store-ink)',
                   }}
                 >
                   Cadastrar
@@ -506,7 +506,7 @@ export function Header({ showNav = false }: HeaderProps) {
                     aria-label="Mudar para tema claro"
                     className={`px-2 py-1 text-xs rounded-lg font-medium transition-all ${
                       theme === 'light'
-                        ? 'bg-[var(--primary)] text-[var(--primary-foreground)] shadow-xs'
+                        ? 'bg-[var(--primary)] text-[var(--store-ink)] shadow-xs'
                         : 'opacity-70 hover:opacity-100'
                     }`}
                   >
@@ -518,7 +518,7 @@ export function Header({ showNav = false }: HeaderProps) {
                     aria-label="Mudar para tema escuro"
                     className={`px-2 py-1 text-xs rounded-lg font-medium transition-all ${
                       theme === 'dark'
-                        ? 'bg-[var(--primary)] text-[var(--primary-foreground)] shadow-xs'
+                        ? 'bg-[var(--primary)] text-[var(--store-ink)] shadow-xs'
                         : 'opacity-70 hover:opacity-100'
                     }`}
                   >

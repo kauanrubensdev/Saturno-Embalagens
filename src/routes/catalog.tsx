@@ -31,13 +31,32 @@ export const Route = createFileRoute('/catalog')({
       { name: 'description', content: 'Confira caixas e embalagens, escolha a medida e consulte o frete pelo CEP e número antes de comprar.' },
     ],
   }),
+  loader: async () => {
+    if (!import.meta.env.SSR) return null;
+    try {
+      const signal = AbortSignal.timeout(2500);
+      const [items, groups] = await Promise.all([
+        supabase.from('products')
+          .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity, price), category:categories(name, slug)')
+          .neq('slug', 'teste').eq('is_active', true).eq('product_variants.is_active', true)
+          .order('name').abortSignal(signal),
+        supabase.from('categories').select('id, name, slug')
+          .eq('is_active', true).order('sort_order').abortSignal(signal),
+      ]);
+      if (!items.data || !groups.data) return null;
+      return { products: items.data as unknown as CatalogProduct[], categories: groups.data as CatalogCategory[] };
+    } catch {
+      return null; // Fall back to the existing client fetch.
+    }
+  },
   component: CatalogPage,
 });
 
 function CatalogPage() {
-  const [products, setProducts] = useState<CatalogProduct[]>([]);
-  const [categories, setCategories] = useState<CatalogCategory[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [initial] = useState(Route.useLoaderData());
+  const [products, setProducts] = useState<CatalogProduct[]>(initial?.products ?? []);
+  const [categories, setCategories] = useState<CatalogCategory[]>(initial?.categories ?? []);
+  const [loading, setLoading] = useState(!initial);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
@@ -80,9 +99,10 @@ function CatalogPage() {
   }, []);
 
   useEffect(() => {
+    if (initial) return;
     fetchCategories();
     fetchProducts();
-  }, [fetchCategories, fetchProducts]);
+  }, [initial, fetchCategories, fetchProducts]);
 
   const filteredProducts = useMemo(() => {
     return products.filter((product) => {
@@ -174,7 +194,7 @@ function CatalogPage() {
               className="min-h-11 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap active:scale-95"
               style={{
                 backgroundColor: !selectedCategory ? 'var(--primary)' : 'var(--card)',
-                color: !selectedCategory ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
+                color: !selectedCategory ? 'var(--store-ink)' : 'var(--muted-foreground)',
                 border: '1px solid ' + (!selectedCategory ? 'var(--primary)' : 'var(--border)'),
               }}
             >
@@ -191,7 +211,7 @@ function CatalogPage() {
                   className="min-h-11 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap active:scale-95"
                   style={{
                     backgroundColor: isSelected ? 'var(--primary)' : 'var(--card)',
-                    color: isSelected ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
+                    color: isSelected ? 'var(--store-ink)' : 'var(--muted-foreground)',
                     border: '1px solid ' + (isSelected ? 'var(--primary)' : 'var(--border)'),
                   }}
                 >
@@ -297,7 +317,7 @@ function CatalogPage() {
               className="inline-flex items-center gap-2 text-sm font-medium cursor-pointer px-5 py-2.5 rounded-xl transition-all shadow-sm active:scale-95"
               style={{ 
                 backgroundColor: 'var(--primary)',
-                color: 'var(--primary-foreground)'
+                color: 'var(--store-ink)'
               }}
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -367,7 +387,7 @@ function CatalogPage() {
                     className="text-xs sm:text-sm font-medium cursor-pointer px-4 py-2 rounded-xl transition-all active:scale-95"
                     style={{ 
                       backgroundColor: 'var(--primary)',
-                      color: 'var(--primary-foreground)'
+                      color: 'var(--store-ink)'
                     }}
                   >
                     Ver todas as categorias
@@ -380,7 +400,7 @@ function CatalogPage() {
                     className="text-xs sm:text-sm font-medium cursor-pointer px-4 py-2 rounded-xl transition-all active:scale-95"
                     style={{ 
                       backgroundColor: 'var(--primary)',
-                      color: 'var(--primary-foreground)'
+                      color: 'var(--store-ink)'
                     }}
                   >
                     Limpar tudo
@@ -393,7 +413,7 @@ function CatalogPage() {
                 className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium no-underline px-4 py-2 rounded-xl transition-all active:scale-95"
                 style={{ 
                   backgroundColor: 'var(--primary)',
-                  color: 'var(--primary-foreground)'
+                  color: 'var(--store-ink)'
                 }}
               >
                 Voltar para o Início
