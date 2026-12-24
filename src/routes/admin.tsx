@@ -2,6 +2,7 @@ import { createFileRoute, Outlet, redirect } from '@tanstack/react-router';
 import { useAuth } from '@/hooks/useAuth';
 
 export const Route = createFileRoute('/admin')({
+  head: () => ({ meta: [{ name: 'robots', content: 'noindex, nofollow' }] }),
   beforeLoad: async ({ context }) => {
     if (!context.auth?.authReady) {
       return;

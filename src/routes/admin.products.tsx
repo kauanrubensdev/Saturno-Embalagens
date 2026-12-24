@@ -446,6 +446,20 @@ function AdminProductsPage() {
 
     try {
       setSaving(true);
+      if (editingProduct) {
+        const removed = (editingProduct.product_variants ?? [])
+          .filter(old => !formData.variants.some(v => v.id === old.id))
+          .map(v => v.id);
+        if (removed.length) {
+          const { data, error } = await supabase.from('order_items')
+            .select('id').in('variant_id', removed).limit(1);
+          if (error) throw new Error('Não foi possível conferir o histórico das variações.');
+          if (data?.length) {
+            toast.error('Variação vinculada a pedido. Reabra o produto e desative a opção em vez de excluí-la.');
+            return;
+          }
+        }
+      }
       const priceNum = parseFloat(formData.price.replace(',', '.'));
       const stockNum = parseInt(formData.stock_quantity, 10);
 
@@ -507,9 +521,9 @@ function AdminProductsPage() {
                 .delete()
                 .eq('product_id', editingProduct.id)
                 .not('id', 'in', `(${variantIds.join(',')})`);
-              if (delRemovedErr) console.warn('[handleSave] Error cleaning removed variants:', delRemovedErr);
+              if (delRemovedErr) throw delRemovedErr;
             } else {
-              await supabase.from('product_variants').delete().eq('product_id', editingProduct.id);
+              await supabase.from('product_variants').delete().eq('product_id', editingProduct.id).throwOnError();
             }
 
             const variantsPayload = formData.variants.map((v, index) => ({
@@ -530,13 +544,15 @@ function AdminProductsPage() {
 
             if (syncVarErr) {
               console.error('[handleSave] Erro ao sincronizar variações:', syncVarErr);
-              toast.error('Erro ao salvar variações no banco: ' + syncVarErr.message);
+              throw syncVarErr;
             }
           } else {
-            await supabase.from('product_variants').delete().eq('product_id', editingProduct.id);
+            await supabase.from('product_variants').delete().eq('product_id', editingProduct.id).throwOnError();
           }
         } catch (syncVarErr: any) {
           console.warn('[handleSave] Error syncing product_variants:', syncVarErr);
+          await fetchData();
+          throw new Error('Produto salvo parcialmente. Confira as variações antes de continuar.');
         }
 
         toast.success('Produto atualizado com sucesso!');

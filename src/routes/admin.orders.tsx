@@ -1,6 +1,6 @@
 import { paymentLabel } from '@/lib/paymentLabel';
 import { createFileRoute, redirect } from '@tanstack/react-router';
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { toast } from 'sonner';
@@ -465,7 +465,10 @@ function AdminOrdersPage() {
   }, []);
 
   // ── Fetch order items for the detail modal ───────────────────────────────
+  const detailRequest = useRef(0);
+  const cancelRequest = useRef(0);
   const openDetail = async (order: Order) => {
+    const request = ++detailRequest.current;
     setIsDetailOpen(true);
     setSelectedOrder({ ...order, order_items: undefined });
     setLoadingDetail(true);
@@ -478,41 +481,42 @@ function AdminOrdersPage() {
         .order('product_name', { ascending: true });
 
       if (itemsError) throw itemsError;
-      setSelectedOrder({ ...order, order_items: (data as OrderItem[]) || [] });
+      if (request === detailRequest.current) {
+        setSelectedOrder(prev => prev?.id === order.id ? { ...prev, order_items: (data as OrderItem[]) || [] } : prev);
+      }
     } catch (err) {
       console.error('[ADMIN-ORDERS] fetchItems error:', err);
       toast.error('Erro ao carregar itens do pedido.');
     } finally {
-      setLoadingDetail(false);
+      if (request === detailRequest.current) setLoadingDetail(false);
     }
   };
 
   // ── Open cancel confirmation modal ───────────────────────────────────────
   const openCancelModal = async (order: Order) => {
+    if (order.status === 'cancelled') return;
+    const request = ++cancelRequest.current;
     setOrderToCancel(order);
     setIsCancelModalOpen(true);
-    setCancelItems(order.order_items || []);
-
-    // If order items not loaded yet, fetch them for the modal preview
-    if (!order.order_items || order.order_items.length === 0) {
-      try {
-        setLoadingCancelItems(true);
-        const { data } = await supabase
-          .from('order_items')
-          .select('id, product_id, product_name, product_price, quantity, total_price')
-          .eq('order_id', order.id);
-
-        setCancelItems((data as OrderItem[]) || []);
-      } catch (err) {
-        console.warn('[ADMIN-ORDERS] Erro ao carregar itens para cancelamento:', err);
-      } finally {
-        setLoadingCancelItems(false);
-      }
+    setCancelItems([]);
+    setLoadingCancelItems(true);
+    try {
+      const { data, error } = await supabase.from('order_items')
+        .select('id, product_id, product_name, product_price, quantity, total_price')
+        .eq('order_id', order.id);
+      if (error) throw error;
+      if (request === cancelRequest.current) setCancelItems((data as OrderItem[]) || []);
+    } catch {
+      if (request === cancelRequest.current) toast.error('Não foi possível carregar os itens.');
+    } finally {
+      if (request === cancelRequest.current) setLoadingCancelItems(false);
     }
   };
 
   // ── Update order status via RPC ──────────────────────────────────────────
   const handleStatusUpdate = async (orderId: string, newStatus: OrderStatus) => {
+    if (updatingOrderId || orders.find(o => o.id === orderId)?.status === 'cancelled') return;
+    if (newStatus === 'cancelled' && (loadingCancelItems || !cancelItems.length || orderToCancel?.id !== orderId)) return;
     try {
       setUpdatingOrderId(orderId);
 
@@ -524,7 +528,8 @@ function AdminOrdersPage() {
       if (rpcError) throw rpcError;
 
       const res = data as { success?: boolean; message?: string; restocked?: boolean; total_units?: number } | null;
-      const successMessage = res?.message || 'Status do pedido atualizado com sucesso!';
+      if (res?.success !== true) throw new Error('Atualização não confirmada.');
+      const successMessage = res.message || 'Status do pedido atualizado com sucesso!';
 
       toast.success(successMessage);
 
@@ -535,7 +540,7 @@ function AdminOrdersPage() {
 
       // Update detail modal if open
       if (selectedOrder?.id === orderId) {
-        setSelectedOrder((prev) => (prev ? { ...prev, status: newStatus } : prev));
+        setSelectedOrder((prev) => (prev?.id === orderId ? { ...prev, status: newStatus } : prev));
       }
 
       // Close cancel modal if it was open
@@ -545,7 +550,10 @@ function AdminOrdersPage() {
       }
     } catch (err: unknown) {
       console.error('[ADMIN-ORDERS] handleStatusUpdate error:', err);
-      toast.error(err instanceof Error ? err.message : 'Erro ao atualizar status do pedido.');
+      toast.error('Atualização não confirmada. Confira o pedido e as movimentações de estoque.');
+      setIsCancelModalOpen(false);
+      setIsDetailOpen(false);
+      await fetchOrders(true);
     } finally {
       setUpdatingOrderId(null);
     }
@@ -983,7 +991,7 @@ function AdminOrdersPage() {
                 </thead>
                 <tbody className="divide-y" style={{ borderColor: 'var(--border)' }}>
                   {filteredOrders.map((order) => {
-                    const isUpdating = updatingOrderId === order.id;
+                    const isUpdating = updatingOrderId !== null;
                     const isCancelled = order.status === 'cancelled';
                     const currentCfg = ALL_STATUS_CONFIGS[order.status] || ALL_STATUS_CONFIGS.pending;
                     const StatusIcon = currentCfg.icon;
@@ -1110,9 +1118,9 @@ function AdminOrdersPage() {
                               <span
                                 className="text-[10px] font-medium px-2 py-0.5 rounded-full border text-muted-foreground"
                                 style={{ backgroundColor: 'var(--background)', borderColor: 'var(--border)' }}
-                                title="Estoque foi automaticamente devolvido"
+                                title="Consulte o histórico de movimentações para confirmar a reposição"
                               >
-                                Estoque devolvido
+                                Verifique o histórico
                               </span>
                             </div>
                           ) : (
@@ -1238,7 +1246,7 @@ function AdminOrdersPage() {
             {/* ── Mobile/Tablet cards ── */}
             <div className="lg:hidden space-y-3">
               {filteredOrders.map((order) => {
-                const isUpdating = updatingOrderId === order.id;
+                const isUpdating = updatingOrderId !== null;
                 const isCancelled = order.status === 'cancelled';
                 const currentCfg = ALL_STATUS_CONFIGS[order.status] || ALL_STATUS_CONFIGS.pending;
                 const StatusIcon = currentCfg.icon;
@@ -1339,7 +1347,7 @@ function AdminOrdersPage() {
                             Cancelado
                           </span>
                           <span className="text-[11px] text-muted-foreground">
-                            Estoque devolvido
+                            Verifique o histórico
                           </span>
                         </div>
                       ) : (
@@ -1446,9 +1454,9 @@ function AdminOrdersPage() {
       </div>
 
       {/* ── CANCELLATION CONFIRMATION MODAL ── */}
-      <Dialog open={isCancelModalOpen} onOpenChange={setIsCancelModalOpen}>
+      <Dialog open={isCancelModalOpen} onOpenChange={open => { if (!updatingOrderId) setIsCancelModalOpen(open); }}>
         <DialogContent
-          className="sm:max-w-md"
+          className="sm:max-w-md max-h-[90dvh] overflow-y-auto"
           style={{
             backgroundColor: 'var(--card)',
             borderColor: 'var(--border)',
@@ -1489,8 +1497,8 @@ function AdminOrdersPage() {
                 Devolução automática de estoque
               </p>
               <p className="opacity-90">
-                Ao cancelar este pedido, todos os itens comprados serão devolvidos ao estoque dos produtos
-                e as movimentações de entrada serão registradas atomicamente.
+                Confira os itens antes de cancelar. O estoque será reposto e o pedido não poderá ser reaberto.
+                O cancelamento não faz estorno automático. Se houve pagamento, confira o reembolso separadamente.
               </p>
             </div>
 
@@ -1538,7 +1546,7 @@ function AdminOrdersPage() {
                       ))}
                     </div>
                   ) : (
-                    <p className="text-muted-foreground italic">Itens vinculados a este pedido.</p>
+                    <p className="text-muted-foreground italic">Nenhum item confirmado. Feche e abra o pedido novamente.</p>
                   )}
                 </div>
               </div>
@@ -1548,6 +1556,7 @@ function AdminOrdersPage() {
           <DialogFooter className="gap-2 sm:gap-0">
             <button
               type="button"
+              disabled={!!updatingOrderId}
               onClick={() => {
                 setIsCancelModalOpen(false);
                 setOrderToCancel(null);
@@ -1563,7 +1572,8 @@ function AdminOrdersPage() {
             </button>
             <button
               type="button"
-              disabled={updatingOrderId !== null}
+              disabled={updatingOrderId !== null || loadingCancelItems || !cancelItems.length ||
+                !orderToCancel || orders.find(o => o.id === orderToCancel.id)?.status === 'cancelled'}
               onClick={() => {
                 if (orderToCancel) {
                   handleStatusUpdate(orderToCancel.id, 'cancelled');
@@ -1675,7 +1685,7 @@ function AdminOrdersPage() {
                       }}
                     >
                       <Ban className="w-3 h-3" />
-                      Cancelado (Estoque Devolvido)
+                      Cancelado
                     </span>
                   )}
                 </div>
@@ -1694,7 +1704,7 @@ function AdminOrdersPage() {
                       <button
                         key={s.value}
                         type="button"
-                        disabled={isUpdating}
+                        disabled={isUpdating || isActive || selectedOrder.status === 'cancelled'}
                         onClick={() => handleStatusUpdate(selectedOrder.id, s.value)}
                         className={`p-2.5 rounded-xl text-xs font-semibold flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer border ${
                           isActive
@@ -1737,7 +1747,7 @@ function AdminOrdersPage() {
                     }}
                   >
                     <RotateCcw className="w-4 h-4 flex-shrink-0" />
-                    <span>Este pedido foi cancelado e os itens retornaram ao estoque.</span>
+                    <span>Pedido cancelado. Confira a reposição no histórico de estoque.</span>
                   </div>
                 )}
               </div>

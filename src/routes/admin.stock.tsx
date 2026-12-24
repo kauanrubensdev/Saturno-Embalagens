@@ -43,6 +43,7 @@ const LOW_STOCK_THRESHOLD = 10;
 type MovementType = 'in' | 'out' | 'adjustment';
 
 interface StockProduct {
+  variant_id: string | null;
   id: string;
   name: string;
   sku: string | null;
@@ -199,12 +200,24 @@ function AdminStockPage() {
         .from('products')
         .select(`
           id, name, sku, stock_quantity, is_active,
+          product_variants(id, name, sku, stock_quantity, is_active),
           category:categories!products_category_id_fkey ( id, name )
         `)
         .order('name', { ascending: true });
 
       if (fetchError) throw fetchError;
-      setProducts((data as unknown as StockProduct[]) || []);
+      type Row = Omit<StockProduct, 'variant_id'> & {
+        product_variants: Pick<StockProduct, 'id' | 'name' | 'sku' | 'stock_quantity' | 'is_active'>[];
+      };
+      const rows = (data ?? []) as unknown as Row[];
+      setProducts(rows.flatMap<StockProduct>(({ product_variants, ...product }) => {
+        const active = product_variants.filter(v => v.is_active);
+        if (!active.length) return [{ ...product, variant_id: null }];
+        return active.map(v => ({
+          ...product, variant_id: v.id, name: product.name + ' · ' + v.name,
+          sku: v.sku || product.sku, stock_quantity: v.stock_quantity,
+        }));
+      }));
     } catch (err) {
       console.error('[ADMIN-STOCK] fetchProducts error:', err);
       setError('Não foi possível carregar o estoque dos produtos.');
@@ -276,62 +289,33 @@ function AdminStockPage() {
     return Math.max(0, qty);
   };
 
+  const amount = Number(adjQty);
+  const validAmount = Boolean(adjustTarget && /^\d+$/.test(adjQty) &&
+    Number.isSafeInteger(amount) && amount <= 2147483647 &&
+    (adjType === 'adjustment' ? amount !== adjustTarget.stock_quantity : amount > 0) &&
+    (adjType !== 'out' || amount <= adjustTarget.stock_quantity) &&
+    (adjType !== 'in' || amount <= 2147483647 - adjustTarget.stock_quantity));
+
   const handleSaveAdjustment = async () => {
-    if (!adjustTarget || !user) return;
-
-    const qtyNum = parseInt(adjQty, 10);
-    if (isNaN(qtyNum) || qtyNum <= 0) {
-      toast.error('Informe uma quantidade válida (número inteiro positivo).');
-      return;
-    }
-
-    const newQty = computeNewQty(adjustTarget.stock_quantity, adjType, qtyNum);
-
+    if (!adjustTarget || !user || saving || !validAmount) return;
+    setSaving(true);
     try {
-      setSaving(true);
-
-      // 1. Update products.stock_quantity (trigger only blocks non-admins)
-      const { error: productErr } = await supabase
-        .from('products')
-        .update({ stock_quantity: newQty })
-        .eq('id', adjustTarget.id);
-
-      if (productErr) {
-        throw new Error(`Produtos: ${productErr.message}`);
-      }
-
-      // 2. Record movement in stock_movements
-      const { error: movErr } = await supabase
-        .from('stock_movements')
-        .insert({
-          product_id:    adjustTarget.id,
-          quantity:      qtyNum,
-          movement_type: adjType,
-          reason:        adjReason.trim() || null,
-          reference:     adjReference.trim() || null,
-          performed_by:  user.id,
-        });
-
-      if (movErr) {
-        // Movement failed but stock was already updated — warn but don't rollback
-        console.error('[ADMIN-STOCK] stock_movements insert error:', movErr);
-        toast.warning('Estoque atualizado, mas houve falha ao registrar movimentação: ' + movErr.message);
-      } else {
-        toast.success('Estoque atualizado e movimentação registrada com sucesso!');
-      }
-
-      // Optimistic update in local state
-      setProducts((prev) =>
-        prev.map((p) => p.id === adjustTarget.id ? { ...p, stock_quantity: newQty } : p)
-      );
-
-      setIsAdjustOpen(false);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error('[ADMIN-STOCK] saveAdjustment error:', msg);
-      toast.error('Erro ao ajustar estoque: ' + msg);
+      const { data, error } = await supabase.rpc('admin_adjust_inventory', {
+        p_product: adjustTarget.id, p_variant: adjustTarget.variant_id,
+        p_expected: adjustTarget.stock_quantity, p_kind: adjType,
+        p_quantity: amount, p_reason: adjReason.trim(), p_reference: adjReference.trim(),
+      });
+      if (error || typeof data !== 'number') throw new Error('Ajuste não confirmado');
+      setProducts(prev => prev.map(p =>
+        p.id === adjustTarget.id && p.variant_id === adjustTarget.variant_id
+          ? { ...p, stock_quantity: data } : p));
+      toast.success('Estoque e histórico atualizados.');
+    } catch {
+      toast.error('Não foi possível confirmar o ajuste. Confira o saldo e o histórico antes de tentar novamente.');
+      await fetchProducts(true);
     } finally {
       setSaving(false);
+      setIsAdjustOpen(false);
     }
   };
 
@@ -344,13 +328,16 @@ function AdminStockPage() {
     setLoadingHistory(true);
 
     try {
-      const { data, error: histErr } = await supabase
+      const historyQuery = supabase
         .from('stock_movements')
         .select(`
           id, product_id, quantity, movement_type, reason, reference, performed_by, created_at,
           performer:profiles!stock_movements_performed_by_fkey ( name )
         `)
-        .eq('product_id', product.id)
+        .eq('product_id', product.id);
+      const { data, error: histErr } = await (product.variant_id
+        ? historyQuery.eq('variant_id', product.variant_id)
+        : historyQuery.is('variant_id', null))
         .order('created_at', { ascending: false })
         .limit(100);
 
@@ -389,12 +376,12 @@ function AdminStockPage() {
                     color: 'var(--muted-foreground)',
                   }}
                 >
-                  {products.length} {products.length === 1 ? 'produto' : 'produtos'}
+                  {products.length} {products.length === 1 ? 'item' : 'itens'}
                 </span>
               )}
             </div>
             <p className="text-sm mt-1" style={{ color: 'var(--muted-foreground)' }}>
-              Gerencie o estoque dos produtos com controle de entradas, saídas e histórico.
+              Produtos com variações têm saldo e histórico por opção ativa.
               {' '}<span className="text-xs font-medium">Alerta de estoque baixo: ≤ {LOW_STOCK_THRESHOLD} unidades.</span>
             </p>
           </div>
@@ -431,7 +418,7 @@ function AdminStockPage() {
             >
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-medium" style={{ color: 'var(--muted-foreground)' }}>
-                  Total de produtos
+                  Itens de estoque
                 </span>
                 <Boxes className="w-4 h-4" style={{ color: 'var(--primary)' }} />
               </div>
@@ -725,7 +712,7 @@ function AdminStockPage() {
           <>
             {/* ── Summary Counter ── */}
             <div className="text-xs px-1" style={{ color: 'var(--muted-foreground)' }}>
-              {filteredProducts.length} {filteredProducts.length === 1 ? 'produto exibido' : 'produtos exibidos'}
+              {filteredProducts.length} {filteredProducts.length === 1 ? 'item exibido' : 'itens exibidos'}
             </div>
 
             {/* ── Desktop table ── */}
@@ -761,7 +748,7 @@ function AdminStockPage() {
 
                     return (
                       <tr
-                        key={product.id}
+                        key={product.variant_id ?? product.id}
                         className="hover:bg-muted/40 transition-colors"
                         style={{ color: 'var(--foreground)' }}
                       >
@@ -888,7 +875,7 @@ function AdminStockPage() {
 
                 return (
                   <div
-                    key={product.id}
+                    key={product.variant_id ?? product.id}
                     className="rounded-xl p-4 border space-y-3 shadow-xs"
                     style={{
                       backgroundColor: 'var(--card)',
@@ -963,7 +950,7 @@ function AdminStockPage() {
       </div>
 
       {/* ── Adjustment Modal ── */}
-      <Dialog open={isAdjustOpen} onOpenChange={setIsAdjustOpen}>
+      <Dialog open={isAdjustOpen} onOpenChange={open => { if (!saving) setIsAdjustOpen(open); }}>
         <DialogContent
           className="sm:max-w-md"
           style={{
@@ -1062,7 +1049,8 @@ function AdminStockPage() {
                 </label>
                 <input
                   type="number"
-                  min="1"
+                  min={adjType === 'adjustment' ? 0 : 1}
+                  aria-label="Quantidade"
                   disabled={saving}
                   value={adjQty}
                   onChange={(e) => setAdjQty(e.target.value)}
@@ -1075,7 +1063,8 @@ function AdminStockPage() {
                   }}
                 />
 
-                {adjQty && !isNaN(parseInt(adjQty, 10)) && parseInt(adjQty, 10) > 0 && (
+                {adjQty && !validAmount && <p role="alert" className="text-xs text-destructive">Confira a quantidade e o saldo disponível. O ajuste precisa alterar o estoque.</p>}
+                {validAmount && (
                   <div
                     className="p-2.5 rounded-lg border text-xs mt-2 flex items-center justify-between"
                     style={{
@@ -1085,7 +1074,7 @@ function AdminStockPage() {
                   >
                     <span className="text-muted-foreground">Estoque resultante:</span>
                     <span className="font-bold text-sm" style={{ color: 'var(--primary)' }}>
-                      {computeNewQty(adjustTarget.stock_quantity, adjType, parseInt(adjQty, 10))} unidades
+                      {computeNewQty(adjustTarget.stock_quantity, adjType, amount)} unidades
                     </span>
                   </div>
                 )}
@@ -1149,7 +1138,7 @@ function AdminStockPage() {
                 <button
                   type="button"
                   onClick={handleSaveAdjustment}
-                  disabled={saving || !adjQty || isNaN(parseInt(adjQty, 10)) || parseInt(adjQty, 10) <= 0}
+                  disabled={saving || !validAmount}
                   className="flex-1 py-2.5 rounded-xl text-sm font-semibold transition-all hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2"
                   style={{
                     backgroundColor: 'var(--primary)',

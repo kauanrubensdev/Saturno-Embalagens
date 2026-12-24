@@ -162,6 +162,8 @@ export function ProductGallery({ images, productName }: ProductGalleryProps) {
             <img
               key={currentImage}
               src={currentImage}
+              fetchPriority="high"
+              decoding="async"
               alt={`${productName} - Imagem ${selectedIndex + 1}`}
               onError={() => setHasError(true)}
               className="w-full h-full object-contain sm:object-cover max-h-[500px] md:max-h-[540px] transition-transform duration-300 group-hover:scale-[1.02]"

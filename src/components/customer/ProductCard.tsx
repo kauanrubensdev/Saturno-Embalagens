@@ -8,12 +8,16 @@ interface ProductCardProps {
     price: number;
     image_url: string | null;
     stock_quantity: number;
+    product_variants?: { is_active: boolean; stock_quantity: number }[];
     category?: { name: string } | null;
   };
 }
 
 export function ProductCard({ product }: ProductCardProps) {
-  const isAvailable = product.stock_quantity > 0;
+  const variants = product.product_variants?.filter(v => v.is_active);
+  const isAvailable = variants?.length
+    ? variants.some(v => v.stock_quantity > 0)
+    : product.stock_quantity > 0;
 
   const formattedPrice = new Intl.NumberFormat('pt-BR', {
     style: 'currency',
@@ -50,6 +54,8 @@ export function ProductCard({ product }: ProductCardProps) {
           <img
             src={product.image_url}
             alt={product.name}
+            loading="lazy"
+            decoding="async"
             className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
           />
         ) : (
