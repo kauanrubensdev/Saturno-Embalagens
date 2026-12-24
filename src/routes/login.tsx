@@ -151,7 +151,7 @@ function LoginPage() {
               </label>
               <input
                 type="email"
-                value={email}
+                autoComplete="username" value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
                 disabled={loading || googleLoading}
@@ -168,7 +168,7 @@ function LoginPage() {
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
-                  value={password}
+                  autoComplete="current-password" value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
                   disabled={loading || googleLoading}
@@ -184,7 +184,6 @@ function LoginPage() {
                   title={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
                   className="absolute inset-y-0 right-0 flex items-center justify-center w-11 transition-opacity hover:opacity-70 disabled:opacity-50"
                   style={{ color: 'var(--muted-foreground)' }}
-                  tabIndex={-1}
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>

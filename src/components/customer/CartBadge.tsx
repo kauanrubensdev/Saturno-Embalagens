@@ -21,7 +21,8 @@ export function CartBadge() {
     return (
       <Link
         to="/cart"
-        className="relative p-2 rounded-lg transition-colors hover:bg-muted"
+        aria-label={loading ? 'Carrinho' : 'Carrinho, ' + totalItems + (totalItems === 1 ? ' item' : ' itens')}
+        className="relative inline-flex items-center justify-center min-w-11 min-h-11 rounded-lg transition-colors hover:bg-muted"
       >
         <svg
           className="w-5 h-5"
@@ -44,7 +45,8 @@ export function CartBadge() {
   return (
     <Link
       to="/cart"
-      className="relative p-2 rounded-lg transition-colors hover:bg-muted active:scale-95"
+        aria-label={loading ? 'Carrinho' : 'Carrinho, ' + totalItems + (totalItems === 1 ? ' item' : ' itens')}
+      className="relative inline-flex items-center justify-center min-w-11 min-h-11 rounded-lg transition-colors hover:bg-muted active:scale-95"
     >
       <svg
         className="w-5 h-5"

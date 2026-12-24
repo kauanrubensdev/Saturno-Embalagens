@@ -1,6 +1,8 @@
+import { displayOffer, type Offer } from '@/lib/storefront';
 import { Link } from '@tanstack/react-router';
 
 interface ProductCardProps {
+  priority?: boolean;
   product: {
     id: string;
     name: string;
@@ -8,21 +10,17 @@ interface ProductCardProps {
     price: number;
     image_url: string | null;
     stock_quantity: number;
-    product_variants?: { is_active: boolean; stock_quantity: number }[];
+    product_variants?: Offer[];
     category?: { name: string } | null;
   };
 }
 
-export function ProductCard({ product }: ProductCardProps) {
-  const variants = product.product_variants?.filter(v => v.is_active);
-  const isAvailable = variants?.length
-    ? variants.some(v => v.stock_quantity > 0)
-    : product.stock_quantity > 0;
-
+export function ProductCard({ product, priority = false }: ProductCardProps) {
+  const { price, isAvailable, from } = displayOffer(product);
   const formattedPrice = new Intl.NumberFormat('pt-BR', {
     style: 'currency',
     currency: 'BRL',
-  }).format(product.price);
+  }).format(price);
 
   return (
     <Link
@@ -53,8 +51,8 @@ export function ProductCard({ product }: ProductCardProps) {
         {product.image_url ? (
           <img
             src={product.image_url}
-            alt={product.name}
-            loading="lazy"
+            alt=""
+            loading={priority ? 'eager' : 'lazy'}
             decoding="async"
             className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
           />
@@ -134,7 +132,7 @@ export function ProductCard({ product }: ProductCardProps) {
             className="font-bold text-base sm:text-lg"
             style={{ color: 'var(--primary)' }}
           >
-            {formattedPrice}
+            {from && <span className="block text-xs font-medium text-muted-foreground">A partir de </span>}{formattedPrice}
           </span>
           
           <span 

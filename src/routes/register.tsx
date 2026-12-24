@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { useState, useEffect } from 'react';
 
 export const Route = createFileRoute('/register')({
+  head: () => ({ meta: [{ name: 'robots', content: 'noindex, nofollow' }] }),
   beforeLoad: async ({ context }) => {
     if (context.auth?.authReady && context.auth?.user) {
       if (context.auth?.profile?.role === 'admin') {
@@ -169,7 +170,7 @@ function RegisterPage() {
                   </label>
                   <input
                     type="text"
-                    value={name}
+                    autoComplete="name" value={name}
                     onChange={(e) => setName(e.target.value)}
                     required
                     disabled={loading || googleLoading}
@@ -187,7 +188,7 @@ function RegisterPage() {
                   </label>
                   <input
                     type="email"
-                    value={email}
+                    autoComplete="email" value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
                     disabled={loading || googleLoading}
@@ -205,7 +206,7 @@ function RegisterPage() {
                   </label>
                   <input
                     type="tel"
-                    value={phone}
+                    autoComplete="tel" value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     required
                     disabled={loading || googleLoading}
@@ -224,7 +225,7 @@ function RegisterPage() {
                   <div className="relative">
                     <input
                       type={showPassword ? 'text' : 'password'}
-                      value={password}
+                      autoComplete="new-password" value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       required
                       disabled={loading || googleLoading}
@@ -242,7 +243,6 @@ function RegisterPage() {
                       title={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
                       className="absolute inset-y-0 right-0 flex items-center justify-center w-10 transition-opacity hover:opacity-70 disabled:opacity-50"
                       style={{ color: 'var(--muted-foreground)' }}
-                      tabIndex={-1}
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -256,7 +256,7 @@ function RegisterPage() {
                   <div className="relative">
                     <input
                       type={showPasswordConfirm ? 'text' : 'password'}
-                      value={passwordConfirm}
+                      autoComplete="new-password" value={passwordConfirm}
                       onChange={(e) => setPasswordConfirm(e.target.value)}
                       required
                       disabled={loading || googleLoading}
@@ -274,7 +274,6 @@ function RegisterPage() {
                       title={showPasswordConfirm ? 'Ocultar senha' : 'Mostrar senha'}
                       className="absolute inset-y-0 right-0 flex items-center justify-center w-10 transition-opacity hover:opacity-70 disabled:opacity-50"
                       style={{ color: 'var(--muted-foreground)' }}
-                      tabIndex={-1}
                     >
                       {showPasswordConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>

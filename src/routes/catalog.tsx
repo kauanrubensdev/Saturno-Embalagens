@@ -1,3 +1,4 @@
+import { normalizeSearch, type Offer } from '@/lib/storefront';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -12,7 +13,7 @@ interface CatalogProduct {
   price: number;
   image_url: string | null;
   stock_quantity: number;
-  product_variants?: { is_active: boolean; stock_quantity: number }[];
+  product_variants?: Offer[];
   category: { name: string; slug: string } | null;
 }
 
@@ -24,6 +25,7 @@ interface CatalogCategory {
 
 export const Route = createFileRoute('/catalog')({
   head: () => ({
+    links: [{ rel: 'canonical', href: 'https://www.saturnoembalagens.com.br/catalog' }],
     meta: [
       { title: 'Catálogo de embalagens | Saturno Embalagens' },
       { name: 'description', content: 'Confira caixas e embalagens, escolha a medida e consulte o frete pelo CEP e número antes de comprar.' },
@@ -62,7 +64,8 @@ function CatalogPage() {
     try {
       const { data, error: fetchError } = await supabase
         .from('products')
-        .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity), category:categories(name, slug)')
+        .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity, price), category:categories(name, slug)')
+        .neq('slug', 'teste')
         .eq('is_active', true)
         .order('name', { ascending: true });
 
@@ -83,7 +86,7 @@ function CatalogPage() {
 
   const filteredProducts = useMemo(() => {
     return products.filter((product) => {
-      const matchesSearch = search.trim() === '' || product.name.toLowerCase().includes(search.toLowerCase());
+      const matchesSearch = search.trim() === '' || normalizeSearch(product.name).includes(normalizeSearch(search));
       const matchesCategory = !selectedCategory || product.category?.slug === selectedCategory;
       return matchesSearch && matchesCategory;
     });
@@ -112,7 +115,7 @@ function CatalogPage() {
         </div>
 
         {/* Search & Category Filters */}
-        <div className="flex flex-col md:flex-row gap-3 sm:gap-4 mb-6 sm:mb-8">
+        <div className="flex flex-col gap-3 sm:gap-4 mb-6 sm:mb-8">
           <div className="flex-1 relative">
             <div className="absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none">
               <svg 
@@ -128,10 +131,11 @@ function CatalogPage() {
             </div>
             <input
               type="text"
-              placeholder="Buscar produtos por nome..."
+              aria-label="Buscar produtos por nome"
+              placeholder="Buscar produtos"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-12 pr-10 py-3 rounded-xl border text-sm focus:outline-none transition-all"
+              className="w-full pl-12 pr-10 py-3 rounded-xl border text-base focus:outline-none transition-all"
               style={{ 
                 borderColor: 'var(--border)', 
                 backgroundColor: 'var(--card)',
@@ -165,8 +169,9 @@ function CatalogPage() {
           <div className="flex gap-2 flex-wrap items-center">
             <button
               type="button"
+              aria-pressed={!selectedCategory}
               onClick={() => setSelectedCategory(null)}
-              className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap active:scale-95"
+              className="min-h-11 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap active:scale-95"
               style={{
                 backgroundColor: !selectedCategory ? 'var(--primary)' : 'var(--card)',
                 color: !selectedCategory ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
@@ -181,8 +186,9 @@ function CatalogPage() {
                 <button
                   key={cat.id}
                   type="button"
+                  aria-pressed={isSelected}
                   onClick={() => setSelectedCategory(isSelected ? null : cat.slug)}
-                  className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap active:scale-95"
+                  className="min-h-11 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium transition-all cursor-pointer whitespace-nowrap active:scale-95"
                   style={{
                     backgroundColor: isSelected ? 'var(--primary)' : 'var(--card)',
                     color: isSelected ? 'var(--primary-foreground)' : 'var(--muted-foreground)',
@@ -199,7 +205,7 @@ function CatalogPage() {
         {/* Results count info */}
         {!loading && !error && (
           <div className="flex items-center justify-between gap-4 mb-6">
-            <p className="text-xs sm:text-sm" style={{ color: 'var(--muted-foreground)' }}>
+            <p role="status" className="text-xs sm:text-sm" style={{ color: 'var(--muted-foreground)' }}>
               {filteredProducts.length} produto{filteredProducts.length !== 1 ? 's' : ''} encontrado{filteredProducts.length !== 1 ? 's' : ''}
               {selectedCategory && (
                 <span> na categoria <strong>{categories.find(c => c.slug === selectedCategory)?.name || selectedCategory}</strong></span>
@@ -396,8 +402,8 @@ function CatalogPage() {
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4 md:gap-6">
-            {filteredProducts.map((product) => (
-              <ProductCard key={product.id} product={product} />
+            {filteredProducts.map((product, index) => (
+              <ProductCard priority={index < 2} key={product.id} product={product} />
             ))}
           </div>
         )}
