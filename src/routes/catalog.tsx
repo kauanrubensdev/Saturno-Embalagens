@@ -12,6 +12,7 @@ interface CatalogProduct {
   price: number;
   image_url: string | null;
   stock_quantity: number;
+  product_variants?: { is_active: boolean; stock_quantity: number }[];
   category: { name: string; slug: string } | null;
 }
 
@@ -22,6 +23,12 @@ interface CatalogCategory {
 }
 
 export const Route = createFileRoute('/catalog')({
+  head: () => ({
+    meta: [
+      { title: 'Catálogo de embalagens | Saturno Embalagens' },
+      { name: 'description', content: 'Confira caixas e embalagens, escolha a medida e consulte o frete pelo CEP e número antes de comprar.' },
+    ],
+  }),
   component: CatalogPage,
 });
 
@@ -55,7 +62,7 @@ function CatalogPage() {
     try {
       const { data, error: fetchError } = await supabase
         .from('products')
-        .select('id, name, slug, price, image_url, stock_quantity, category:categories(name, slug)')
+        .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity), category:categories(name, slug)')
         .eq('is_active', true)
         .order('name', { ascending: true });
 

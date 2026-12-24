@@ -7,6 +7,7 @@ import { getAuthRedirectUrl, extractAuthErrorFromUrl, clearAuthUrlParams } from 
 import { toast } from 'sonner';
 
 export const Route = createFileRoute('/login')({
+  head: () => ({ meta: [{ name: 'robots', content: 'noindex, nofollow' }] }),
   beforeLoad: async ({ context }) => {
     if (context.auth?.authReady && context.auth?.user) {
       if (context.auth?.profile?.role === 'admin') {

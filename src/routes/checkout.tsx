@@ -66,6 +66,7 @@ function getAuthFromRouteContext(context: unknown): RootRouteContext['auth'] | u
 }
 
 export const Route = createFileRoute('/checkout')({
+  head: () => ({ meta: [{ name: 'robots', content: 'noindex, nofollow' }] }),
   beforeLoad: async ({ context }) => {
     const auth = getAuthFromRouteContext(context);
     if (!auth?.authReady) {

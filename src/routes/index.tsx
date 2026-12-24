@@ -15,6 +15,12 @@ import {
 } from 'lucide-react';
 
 export const Route = createFileRoute('/')({
+  head: () => ({
+    meta: [
+      { title: 'Saturno Embalagens | Santa Luzia, MG' },
+      { name: 'description', content: 'Encontre embalagens para confeitaria e alimentos. Calcule o frete no produto ou escolha a retirada em Santa Luzia, MG.' },
+    ],
+  }),
   component: Index,
 });
 
@@ -25,6 +31,7 @@ interface FeaturedProduct {
   price: number;
   image_url: string | null;
   stock_quantity: number;
+  product_variants?: { is_active: boolean; stock_quantity: number }[];
   category: { name: string } | null;
 }
 
@@ -49,7 +56,7 @@ function Index() {
       setProductsError(false);
       const { data, error } = await supabase
         .from('products')
-        .select('id, name, slug, price, image_url, stock_quantity, category:categories(name)')
+        .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity), category:categories(name)')
         .eq('is_active', true)
         .eq('is_featured', true)
         .limit(8);

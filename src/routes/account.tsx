@@ -48,6 +48,7 @@ function getAuthFromRouteContext(context: unknown): RootRouteContext['auth'] | u
 }
 
 export const Route = createFileRoute('/account')({
+  head: () => ({ meta: [{ name: 'robots', content: 'noindex, nofollow' }] }),
   beforeLoad: async ({ context }) => {
     const auth = getAuthFromRouteContext(context);
     // Aguarda autenticação estar pronta — não trata loading como "não logado"
