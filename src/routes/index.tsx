@@ -25,6 +25,23 @@ export const Route = createFileRoute('/')({
       { name: 'description', content: 'Encontre embalagens para confeitaria e alimentos. Calcule o frete no produto ou escolha a retirada em Santa Luzia, MG.' },
     ],
   }),
+  loader: async () => {
+    if (!import.meta.env.SSR) return null;
+    const signal = AbortSignal.timeout(2500);
+    const [products, categories] = await Promise.allSettled([
+      featuredProductsQuery().abortSignal(signal),
+      featuredCategoriesQuery().abortSignal(signal),
+    ]);
+
+    // Keep successful sections even when the other request fails.
+    // The browser will retry only sections that could not be rendered.
+    return {
+      products: products.status === 'fulfilled' && !products.value.error && products.value.data
+        ? products.value.data as unknown as FeaturedProduct[] : null,
+      categories: categories.status === 'fulfilled' && !categories.value.error && categories.value.data
+        ? categories.value.data as FeaturedCategory[] : null,
+    };
+  },
   component: Index,
 });
 
@@ -46,11 +63,31 @@ interface FeaturedCategory {
   image_url: string | null;
 }
 
+function featuredProductsQuery() {
+  return supabase
+    .from('products')
+    .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity, price), category:categories(name)')
+    .neq('slug', 'teste')
+    .eq('is_active', true)
+    .eq('is_featured', true)
+    .eq('product_variants.is_active', true)
+    .limit(8);
+}
+
+function featuredCategoriesQuery() {
+  return supabase
+    .from('categories')
+    .select('id, name, slug, image_url')
+    .eq('is_active', true)
+    .order('sort_order', { ascending: true });
+}
+
 function Index() {
-  const [featuredProducts, setFeaturedProducts] = useState<FeaturedProduct[]>([]);
-  const [categories, setCategories] = useState<FeaturedCategory[]>([]);
-  const [loadingProducts, setLoadingProducts] = useState(true);
-  const [loadingCategories, setLoadingCategories] = useState(true);
+  const [initial] = useState(Route.useLoaderData());
+  const [featuredProducts, setFeaturedProducts] = useState<FeaturedProduct[]>(initial?.products ?? []);
+  const [categories, setCategories] = useState<FeaturedCategory[]>(initial?.categories ?? []);
+  const [loadingProducts, setLoadingProducts] = useState(initial?.products == null);
+  const [loadingCategories, setLoadingCategories] = useState(initial?.categories == null);
   const [productsError, setProductsError] = useState(false);
   const [categoriesError, setCategoriesError] = useState(false);
 
@@ -58,13 +95,7 @@ function Index() {
     try {
       setLoadingProducts(true);
       setProductsError(false);
-      const { data, error } = await supabase
-        .from('products')
-        .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity, price), category:categories(name)')
-        .neq('slug', 'teste')
-        .eq('is_active', true)
-        .eq('is_featured', true)
-        .limit(8);
+      const { data, error } = await featuredProductsQuery();
 
       if (error) throw error;
       setFeaturedProducts((data as FeaturedProduct[]) || []);
@@ -80,11 +111,7 @@ function Index() {
     try {
       setLoadingCategories(true);
       setCategoriesError(false);
-      const { data, error } = await supabase
-        .from('categories')
-        .select('id, name, slug, image_url')
-        .eq('is_active', true)
-        .order('sort_order', { ascending: true });
+      const { data, error } = await featuredCategoriesQuery();
 
       if (error) throw error;
       setCategories((data as FeaturedCategory[]) || []);
@@ -97,9 +124,9 @@ function Index() {
   }, []);
 
   useEffect(() => {
-    fetchFeaturedProducts();
-    fetchCategories();
-  }, [fetchFeaturedProducts, fetchCategories]);
+    if (initial?.products == null) fetchFeaturedProducts();
+    if (initial?.categories == null) fetchCategories();
+  }, [initial, fetchFeaturedProducts, fetchCategories]);
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: 'var(--background)', color: 'var(--foreground)' }}>
