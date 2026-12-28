@@ -13,7 +13,7 @@ import { toast } from 'sonner';
 interface ProductImageRecord {
   id: string;
   image_url: string;
-  storage_path: string | null;
+  storage_path?: string | null;
   sort_order: number;
   is_primary: boolean;
 }
@@ -56,19 +56,46 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 export const Route = createFileRoute('/product/$productSlug')({
   head: ({ params }) => catalogHead(params.productSlug, 'product'),
-  component: ProductDetailPage,
+  loader: async ({ params }) => {
+    if (!import.meta.env.SSR) return null;
+    try {
+      const { data, error } = await supabase.from('products')
+        .select('id, name, slug, description, price, stock_quantity, sku, image_url, images, is_active, category:categories(id, name, slug), product_images(id, image_url, sort_order, is_primary), product_variants(id, name, sku, price, stock_quantity, is_active, sort_order)')
+        .eq('slug', params.productSlug).eq('is_active', true)
+        .eq('product_variants.is_active', true)
+        .abortSignal(AbortSignal.timeout(2500)).maybeSingle();
+      if (error || !data || !Array.isArray(data.product_variants)) return null;
+      return data as unknown as ProductDetail;
+    } catch {
+      return null;
+    }
+  },
+  component: ProductPage,
 });
 
-function ProductDetailPage() {
+function ProductPage() {
+  const { productSlug } = Route.useParams();
+  const initial = Route.useLoaderData();
+  return <ProductDetailPage key={productSlug} initial={initial?.slug === productSlug ? initial : null} />;
+}
+
+function initialOption(product: ProductDetail | null): ProductSizeVariant | null {
+  const options = (product?.product_variants ?? []).filter(v => v.is_active)
+    .sort((a,b) => a.sort_order - b.sort_order);
+  const v = options.find(v => v.stock_quantity > 0) ?? options[0];
+  return v ? { id: v.id, label: v.name, price: Number(v.price), sku: v.sku, stock_quantity: v.stock_quantity } : null;
+}
+
+function ProductDetailPage({ initial }: { initial: ProductDetail | null }) {
+  const [seed] = useState(initial);
   const params = Route.useParams();
   const productSlug = params.productSlug;
   const navigate = useNavigate();
-
-  const [product, setProduct] = useState<ProductDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [product, setProduct] = useState<ProductDetail | null>(seed);
+  const [loading, setLoading] = useState(!seed);
   const [errorType, setErrorType] = useState<'not_found' | 'error' | null>(null);
   const [quantity, setQuantity] = useState(1);
-  const [selectedSize, setSelectedSize] = useState<ProductSizeVariant | null>(null);
+  const [selectedSize, setSelectedSize] = useState<ProductSizeVariant | null>(() => initialOption(seed));
   const [addingToCart, setAddingToCart] = useState(false);
   const [buyingNow, setBuyingNow] = useState(false);
 
@@ -179,8 +206,8 @@ function ProductDetailPage() {
   }, [productSlug]);
 
   useEffect(() => {
-    fetchProduct();
-  }, [fetchProduct]);
+    if (!seed) fetchProduct();
+  }, [seed, fetchProduct]);
 
   // Derive active DB variants dynamically (no fake sizes for simple products)
   const availableVariants: ProductSizeVariant[] = (() => {
@@ -353,10 +380,10 @@ function ProductDetailPage() {
             {/* Image area skeleton */}
             <div className="space-y-3">
               <div 
-                className="rounded-2xl w-full min-h-[300px] sm:min-h-[420px]" 
+                className="rounded-2xl w-full aspect-square sm:aspect-auto sm:h-[420px] md:h-[460px]" 
                 style={{ backgroundColor: 'var(--muted)' }} 
               />
-              <div className="flex gap-2">
+              <div className="flex gap-2 md:hidden">
                 {[1, 2, 3].map((i) => (
                   <div 
                     key={i} 
@@ -426,7 +453,7 @@ function ProductDetailPage() {
                 type="button"
                 onClick={fetchProduct} 
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer active:scale-95 shadow-sm"
-                style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-foreground)' }}
+                style={{ backgroundColor: 'var(--primary)', color: 'var(--store-ink)' }}
               >
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -485,7 +512,7 @@ function ProductDetailPage() {
             <Link 
               to="/catalog" 
               className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl text-sm font-semibold no-underline transition-all hover:opacity-90 active:scale-95 shadow-sm"
-              style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-foreground)' }}
+              style={{ backgroundColor: 'var(--primary)', color: 'var(--store-ink)' }}
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
@@ -546,7 +573,7 @@ function ProductDetailPage() {
                   to="/catalog/$categorySlug"
                   params={{ categorySlug: product.category.slug }}
                   className="inline-block text-xs sm:text-sm font-semibold uppercase tracking-wider mb-2 no-underline transition-opacity hover:opacity-80"
-                  style={{ color: 'var(--primary)' }}
+                  style={{ color: 'var(--store-emphasis)' }}
                 >
                   {product.category.name}
                 </Link>
@@ -592,7 +619,7 @@ function ProductDetailPage() {
                     <span id="variant-heading" className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--muted-foreground)' }}>
                       Escolha a variação
                     </span>
-                    <span className="text-xs font-semibold" style={{ color: 'var(--primary)' }}>
+                    <span className="text-xs font-semibold" style={{ color: 'var(--store-emphasis)' }}>
                       Selecionado: {activeSelectedVariant.label} ({new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(unitPrice)})
                     </span>
                   </div>
@@ -614,20 +641,20 @@ function ProductDetailPage() {
                           className={`py-2.5 px-2.5 sm:px-3 rounded-xl text-center transition-all border cursor-pointer active:scale-95 flex flex-col items-center justify-center gap-1 ${
                             isSelected
                               ? 'ring-2 ring-primary/40 shadow-sm'
-                              : 'hover:border-primary/40 opacity-80 hover:opacity-100'
+                              : 'hover:border-primary/40'
                           }`}
                           style={{
                             backgroundColor: isSelected ? 'rgba(234, 88, 12, 0.08)' : 'var(--card)',
                             borderColor: isSelected ? 'var(--primary)' : 'var(--border)',
-                            color: isSelected ? 'var(--primary)' : 'var(--foreground)',
+                            color: isSelected ? 'var(--store-emphasis)' : 'var(--foreground)',
                           }}
                         >
                           <span className="text-sm font-bold break-words max-w-full">{variant.label}</span>
                           <span 
-                            className="text-[11px] sm:text-xs font-semibold px-2 py-0.5 rounded-full"
+                            className="text-xs font-semibold px-2 py-0.5 rounded-full"
                             style={{
                               backgroundColor: isSelected ? 'var(--primary)' : 'var(--muted)',
-                              color: isSelected ? '#ffffff' : 'var(--muted-foreground)',
+                              color: isSelected ? 'var(--store-ink)' : 'var(--muted-foreground)',
                             }}
                           >
                             {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(variant.price)}
@@ -716,7 +743,7 @@ function ProductDetailPage() {
                   style={{ 
                     backgroundColor: 'var(--card)',
                     borderColor: 'var(--primary)',
-                    color: 'var(--primary)',
+                    color: 'var(--store-emphasis)',
                   }}
                 >
                   {addingToCart ? (
@@ -747,7 +774,7 @@ function ProductDetailPage() {
                   className="flex-1 rounded-xl py-3.5 px-6 text-sm sm:text-base font-bold transition-all hover:opacity-95 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer active:scale-[0.98] shadow-md flex items-center justify-center gap-2"
                   style={{ 
                     backgroundColor: 'var(--primary)',
-                    color: 'var(--primary-foreground)',
+                    color: 'var(--store-ink)',
                     boxShadow: isAvailable ? '0 4px 14px 0 rgba(234, 88, 12, 0.35)' : 'none',
                   }}
                 >

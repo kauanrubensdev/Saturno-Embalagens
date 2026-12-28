@@ -1,3 +1,5 @@
+import { AuthProvider } from '@/hooks/useAuth';
+import { CartProvider } from '@/hooks/useCart';
 import { createRootRoute, HeadContent, Outlet, Scripts } from '@tanstack/react-router';
 import { Toaster } from '@/components/ui/toaster';
 import styles from '@/styles.css?url';
@@ -52,7 +54,10 @@ function RootLayout() {
         <HeadContent />
       </head>
       <body>
-        <Outlet />
+        {/* On the client these providers already wrap RouterProvider in client.tsx. */}
+        {import.meta.env.SSR ? (
+          <AuthProvider><CartProvider><Outlet /></CartProvider></AuthProvider>
+        ) : <Outlet />}
         <Toaster />
         <Scripts />
       </body>

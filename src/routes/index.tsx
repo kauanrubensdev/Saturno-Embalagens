@@ -17,12 +17,31 @@ import {
 
 export const Route = createFileRoute('/')({
   head: () => ({
-    links: [{ rel: 'canonical', href: 'https://www.saturnoembalagens.com.br/' }],
+    links: [
+      { rel: 'preload', href: '/fonts/PowerGrotesk-Regular.ttf', as: 'font', type: 'font/ttf', crossOrigin: 'anonymous' },
+      { rel: 'canonical', href: 'https://www.saturnoembalagens.com.br/' }],
     meta: [
       { title: 'Saturno Embalagens | Santa Luzia, MG' },
       { name: 'description', content: 'Encontre embalagens para confeitaria e alimentos. Calcule o frete no produto ou escolha a retirada em Santa Luzia, MG.' },
     ],
   }),
+  loader: async () => {
+    if (!import.meta.env.SSR) return null;
+    const signal = AbortSignal.timeout(2500);
+    const [products, categories] = await Promise.allSettled([
+      featuredProductsQuery().abortSignal(signal),
+      featuredCategoriesQuery().abortSignal(signal),
+    ]);
+
+    // Keep successful sections even when the other request fails.
+    // The browser will retry only sections that could not be rendered.
+    return {
+      products: products.status === 'fulfilled' && !products.value.error && products.value.data
+        ? products.value.data as unknown as FeaturedProduct[] : null,
+      categories: categories.status === 'fulfilled' && !categories.value.error && categories.value.data
+        ? categories.value.data as FeaturedCategory[] : null,
+    };
+  },
   component: Index,
 });
 
@@ -44,11 +63,31 @@ interface FeaturedCategory {
   image_url: string | null;
 }
 
+function featuredProductsQuery() {
+  return supabase
+    .from('products')
+    .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity, price), category:categories(name)')
+    .neq('slug', 'teste')
+    .eq('is_active', true)
+    .eq('is_featured', true)
+    .eq('product_variants.is_active', true)
+    .limit(8);
+}
+
+function featuredCategoriesQuery() {
+  return supabase
+    .from('categories')
+    .select('id, name, slug, image_url')
+    .eq('is_active', true)
+    .order('sort_order', { ascending: true });
+}
+
 function Index() {
-  const [featuredProducts, setFeaturedProducts] = useState<FeaturedProduct[]>([]);
-  const [categories, setCategories] = useState<FeaturedCategory[]>([]);
-  const [loadingProducts, setLoadingProducts] = useState(true);
-  const [loadingCategories, setLoadingCategories] = useState(true);
+  const [initial] = useState(Route.useLoaderData());
+  const [featuredProducts, setFeaturedProducts] = useState<FeaturedProduct[]>(initial?.products ?? []);
+  const [categories, setCategories] = useState<FeaturedCategory[]>(initial?.categories ?? []);
+  const [loadingProducts, setLoadingProducts] = useState(initial?.products == null);
+  const [loadingCategories, setLoadingCategories] = useState(initial?.categories == null);
   const [productsError, setProductsError] = useState(false);
   const [categoriesError, setCategoriesError] = useState(false);
 
@@ -56,13 +95,7 @@ function Index() {
     try {
       setLoadingProducts(true);
       setProductsError(false);
-      const { data, error } = await supabase
-        .from('products')
-        .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity, price), category:categories(name)')
-        .neq('slug', 'teste')
-        .eq('is_active', true)
-        .eq('is_featured', true)
-        .limit(8);
+      const { data, error } = await featuredProductsQuery();
 
       if (error) throw error;
       setFeaturedProducts((data as FeaturedProduct[]) || []);
@@ -78,11 +111,7 @@ function Index() {
     try {
       setLoadingCategories(true);
       setCategoriesError(false);
-      const { data, error } = await supabase
-        .from('categories')
-        .select('id, name, slug, image_url')
-        .eq('is_active', true)
-        .order('sort_order', { ascending: true });
+      const { data, error } = await featuredCategoriesQuery();
 
       if (error) throw error;
       setCategories((data as FeaturedCategory[]) || []);
@@ -95,17 +124,18 @@ function Index() {
   }, []);
 
   useEffect(() => {
-    fetchFeaturedProducts();
-    fetchCategories();
-  }, [fetchFeaturedProducts, fetchCategories]);
+    if (initial?.products == null) fetchFeaturedProducts();
+    if (initial?.categories == null) fetchCategories();
+  }, [initial, fetchFeaturedProducts, fetchCategories]);
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: 'var(--background)', color: 'var(--foreground)' }}>
       <Header showNav />
 
+      <main>
       {/* Hero */}
       <section className="relative overflow-hidden" style={{ backgroundColor: 'var(--background)' }}>
-        <div className="max-w-7xl mx-auto px-4 py-10 sm:py-16 md:py-24 lg:py-32">
+        <div className="max-w-7xl mx-auto px-4 py-10 sm:py-12 md:py-16 lg:py-20">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 sm:gap-12 lg:gap-16 items-center">
             {/* Left: Content */}
             <div className="max-w-xl">
@@ -145,7 +175,7 @@ function Index() {
                   style={{
                     fontFamily: 'var(--font-family)',
                     backgroundColor: 'var(--primary)',
-                    color: 'var(--primary-foreground)',
+                    color: 'var(--store-ink)',
                     boxShadow: '0 4px 14px rgba(255,65,3,0.25)',
                   }}
                 >
@@ -399,12 +429,12 @@ function Index() {
         {/* Decorative elements */}
         <div className="absolute top-0 left-0 w-64 h-64 rounded-full opacity-10" style={{ backgroundColor: 'var(--foreground)', transform: 'translate(-50%, -50%)' }} />
         <div className="absolute bottom-0 right-0 w-48 h-48 rounded-full opacity-10" style={{ backgroundColor: 'var(--foreground)', transform: 'translate(50%, 50%)' }} />
-        <div className="absolute top-8 right-8 w-3 h-3 rounded-full" style={{ backgroundColor: 'var(--primary-foreground)', opacity: 0.3 }} />
-        <div className="absolute bottom-12 left-12 w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--primary-foreground)', opacity: 0.3 }} />
+        <div className="absolute top-8 right-8 w-3 h-3 rounded-full" style={{ backgroundColor: 'var(--store-ink)', opacity: 0.3 }} />
+        <div className="absolute bottom-12 left-12 w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--store-ink)', opacity: 0.3 }} />
         
         <div className="max-w-3xl mx-auto px-4 text-center relative z-10">
           {/* Badge */}
-          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full mb-4 sm:mb-6" style={{ backgroundColor: 'rgba(255,255,255,0.15)', color: 'var(--primary-foreground)' }}>
+          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full mb-4 sm:mb-6" style={{ backgroundColor: 'rgba(255,255,255,0.15)', color: 'var(--store-ink)' }}>
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" />
             </svg>
@@ -412,12 +442,12 @@ function Index() {
           </div>
           
           {/* Title */}
-          <h2 className="text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-extrabold mb-4 sm:mb-5 leading-tight" style={{ color: 'var(--primary-foreground)' }}>
+          <h2 className="text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-extrabold mb-4 sm:mb-5 leading-tight" style={{ color: 'var(--store-ink)' }}>
             Quer conhecer todos os produtos?
           </h2>
           
           {/* Description */}
-          <p className="text-sm sm:text-base md:text-lg mb-6 sm:mb-10 max-w-xl mx-auto leading-relaxed opacity-90" style={{ color: 'var(--primary-foreground)' }}>
+          <p className="text-sm sm:text-base md:text-lg mb-6 sm:mb-10 max-w-xl mx-auto leading-relaxed" style={{ color: 'var(--store-ink)' }}>
             Acesse nosso catálogo completo e encontre a embalagem perfeita para o seu negócio.
           </p>
           
@@ -435,6 +465,7 @@ function Index() {
         </div>
       </section>
 
+      </main>
       {/* Footer */}
       <Footer />
     </div>

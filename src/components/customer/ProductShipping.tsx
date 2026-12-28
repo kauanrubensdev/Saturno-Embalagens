@@ -79,7 +79,7 @@ export function ProductShipping() {
               disabled={pending} required onChange={e => { reset(); setNumber(e.target.value.toUpperCase()); }} />
           </label>
           <button type="submit" disabled={pending}
-            className="col-span-2 flex h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-primary-foreground hover:opacity-90 disabled:opacity-70 sm:col-span-1">
+            className="col-span-2 flex h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-bold text-[color:var(--store-ink)] hover:opacity-90 disabled:opacity-70 sm:col-span-1">
             {pending && <LoaderCircle aria-hidden className="size-4 animate-spin" />}
             {pending ? 'Calculando…' : 'Calcular frete'}
           </button>
