@@ -24,7 +24,7 @@ interface CatalogCategory {
 }
 
 export const Route = createFileRoute('/catalog')({
-  head: () => ({
+  head: ({ matches }) => matches.some(match => match.routeId === '/catalog/$categorySlug') ? {} : ({
     links: [{ rel: 'canonical', href: 'https://www.saturnoembalagens.com.br/catalog' }],
     meta: [
       { title: 'Catálogo de embalagens | Saturno Embalagens' },
