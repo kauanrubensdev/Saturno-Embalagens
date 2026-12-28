@@ -4,6 +4,7 @@ import { corsHeaders } from '../_shared/cors.ts';
 import {
   QUOTE_TTL_MINUTES,
   ShippingError,
+  assertWithinDeliveryArea,
   calculateShippingQuote,
   computeAddressFingerprint,
   computeOriginFingerprint,
@@ -199,6 +200,7 @@ serve(async (req: Request) => {
     }
 
     if (existingQuote) {
+      assertWithinDeliveryArea(Number(existingQuote.distance_meters));
       return jsonResponse(
         {
           success: true,

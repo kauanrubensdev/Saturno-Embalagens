@@ -24,6 +24,8 @@ import {
   OFFICIAL_ORIGIN,
   QUOTE_TTL_MINUTES,
   ShippingError,
+  assertWithinDeliveryArea,
+  MAX_DELIVERY_DISTANCE_METERS,
   areCitiesCompatible,
   areStreetsCompatible,
   calculateShippingBreakdown,
@@ -2306,5 +2308,56 @@ describe('Suite 3 — Static SQL Audit of Fase 1, Fase 2, Rollbacks & Verify Scr
     ]) {
       assert.ok(post2Sql.includes(token), `verify-post-fase2.sql must inspect ${token}`);
     }
+  });
+});
+
+describe('Delivery area — maximum 80 km by route, pickup exempt', () => {
+  it('validates the exact boundary and fails closed for invalid distances', () => {
+    assert.equal(MAX_DELIVERY_DISTANCE_METERS, 80000);
+    for (const distance of [0, 79999, 80000]) assert.doesNotThrow(() => assertWithinDeliveryArea(distance));
+    for (const distance of [80001, 999999]) {
+      assert.throws(() => assertWithinDeliveryArea(distance), { code: 'OUTSIDE_DELIVERY_AREA', status: 422 });
+    }
+    for (const distance of [NaN, Infinity, -1]) {
+      assert.throws(() => assertWithinDeliveryArea(distance), { code: 'SHIPPING_UNAVAILABLE' });
+    }
+  });
+
+  it('rejects an out-of-area TomTom route without trying another provider', async () => {
+    for (const meters of [80000, 80001]) {
+      const result = calculateShippingQuote({
+        address: SAMPLE_ADDRESS, tomtomApiKey: 'mock', geoapifyApiKey: 'mock',
+        fetchImpl: async url => {
+          const s = String(url);
+          if (s.includes('api.tomtom.com/search/2/geocode')) return makeJsonResponse(makeTomTomPointGeocode());
+          if (s.includes('api.tomtom.com/routing/1/calculateRoute')) return makeJsonResponse(makeTomTomRoute(meters));
+          assert.fail('An out-of-area TomTom route must not fall back to Geoapify');
+        },
+      });
+      if (meters === 80000) assert.equal((await result).shippingCost, 136);
+      else await assert.rejects(result, { code: 'OUTSIDE_DELIVERY_AREA', status: 422 });
+    }
+  });
+
+  it('enforces the same boundary for the Geoapify fallback', async () => {
+    for (const meters of [80000, 80001]) {
+      const result = calculateShippingQuote({
+        address: SAMPLE_ADDRESS, geoapifyApiKey: 'mock',
+        fetchImpl: async url => String(url).includes('/geocode/search')
+          ? makeJsonResponse(makeGeoapifyBuildingGeocode())
+          : makeJsonResponse(makeGeoapifyRoute(meters)),
+      });
+      if (meters === 80000) assert.equal((await result).shippingCost, 136);
+      else await assert.rejects(result, { code: 'OUTSIDE_DELIVERY_AREA', status: 422 });
+    }
+  });
+
+  it('guards cached quotes and checkout quotes before reuse or order creation', async () => {
+    const calculate = await fs.readFile(path.join(REPO_ROOT,'supabase/functions/calculate-shipping/index.ts'),'utf8');
+    const order = await fs.readFile(path.join(REPO_ROOT,'supabase/functions/create-order/index.ts'),'utf8');
+    assert.match(calculate, /if \(existingQuote\) \{\s*assertWithinDeliveryArea\(Number\(existingQuote.distance_meters\)\)/);
+    assert.match(order, /assertWithinDeliveryArea\(Number\(quote.distance_meters\)\);\s*validQuote = quote;/);
+    assert.ok(order.indexOf('assertWithinDeliveryArea(Number(quote.distance_meters))') < order.indexOf("'create_ecommerce_order_atomic'"));
+    assert.match(order, /p_shipping_quote_id: deliveryType === 'delivery' \? validQuote!\.id : null/);
   });
 });

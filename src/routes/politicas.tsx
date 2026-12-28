@@ -35,7 +35,7 @@ function Policies() {
           <section id="compras">
             <h2>Termos de compra</h2>
             <p>Confira na descrição quantas unidades vêm em cada pacote. Escolha a opção desejada e revise as medidas, a quantidade de pacotes e o preço antes de concluir a compra.</p>
-            <p>O frete na página do produto é uma estimativa. Na finalização, confira o endereço, a distância da rota, o frete e o total. Se a cotação vencer, recalcule antes de confirmar. Para retirar na loja, escolha a retirada e aguarde a confirmação de que o pedido está pronto.</p>
+            <p>A entrega própria está disponível para endereços a até 80 km de rota da loja, com frete calculado por quilômetro. Para distâncias maiores, escolha a retirada presencial. O frete na página do produto é uma estimativa. Na finalização, confira o endereço, a distância da rota, o frete e o total. Se a cotação vencer, recalcule antes de confirmar. Para retirar na loja, escolha a retirada e aguarde a confirmação de que o pedido está pronto.</p>
             <p>Você pode corrigir os itens no carrinho e revisar o endereço e a forma de pagamento antes de confirmar. O registro do pedido e a aprovação do pagamento são etapas distintas. Acompanhe a situação em <a href="/account">Minha conta</a>.</p>
           </section>
           <section id="trocas">

@@ -4,6 +4,7 @@ import { corsHeaders } from '../_shared/cors.ts';
 import {
   QUOTE_TTL_MINUTES,
   ShippingError,
+  assertWithinDeliveryArea,
   calculateShippingQuote,
   computeAddressFingerprint,
   computeOrderPayloadHash,
@@ -683,6 +684,7 @@ serve(async (req: Request) => {
           ) {
             invalidReason = 'tariff_changed';
           } else {
+            assertWithinDeliveryArea(Number(quote.distance_meters));
             validQuote = quote;
             verifiedShippingCost = Number(quote.shipping_cost);
           }
