@@ -1,0 +1,82 @@
+export const SITE_URL = 'https://www.saturnoembalagens.com.br';
+
+export function pageUrl(kind: 'product' | 'catalog', slug: string) {
+  return SITE_URL + '/' + kind + '/' + encodeURIComponent(slug);
+}
+
+export function isPrivatePath(pathname: string) {
+  return /^\/(?:admin|account|cart|checkout|login|register|forgot-password|reset-password)(?:\/|$)/i.test(pathname);
+}
+
+export function sitemapXml(categories: { slug: string }[], products: { slug: string }[]) {
+  const urls = new Set([SITE_URL + '/', SITE_URL + '/catalog', SITE_URL + '/politicas']);
+  for (const c of categories) if (c.slug) urls.add(pageUrl('catalog', c.slug));
+  for (const p of products) if (p.slug && p.slug !== 'teste') urls.add(pageUrl('product', p.slug));
+  const escapeXml = (value: string) => value.replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
+  }[char] ?? char));
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+    + [...urls].map(url => '  <url><loc>' + escapeXml(url) + '</loc></url>').join('\n')
+    + '\n</urlset>\n';
+}
+
+export function safeJsonLd(value: unknown) {
+  return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, char =>
+    '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+export function plainDescription(value?: string | null) {
+  return value?.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() ?? '';
+}
+
+export function productSchema(
+  product: { name: string; slug: string; description: string | null; sku: string | null; category: { name: string } | null },
+  offer: { price: number; stock: number; sku?: string | null },
+  images: string[],
+) {
+  if (product.slug === 'teste' || !Number.isFinite(offer.price) || offer.price < 0) return null;
+  const image = [...new Set(images.flatMap(value => {
+    try {
+      const url = new URL(value, SITE_URL);
+      return ['https:', 'http:'].includes(url.protocol) ? [url.href] : [];
+    } catch { return []; }
+  }))];
+  if (!image.length) return null;
+  const url = pageUrl('product', product.slug);
+  const description = plainDescription(product.description);
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'Product',
+    name: product.name,
+    url,
+    image,
+    ...(description ? { description } : {}),
+    ...(offer.sku ? { sku: offer.sku } : {}),
+    ...(product.category ? { category: product.category.name } : {}),
+    offers: {
+      '@type': 'Offer',
+      url,
+      price: offer.price.toFixed(2),
+      priceCurrency: 'BRL',
+      availability: 'https://schema.org/' + (offer.stock > 0 ? 'InStock' : 'OutOfStock'),
+      seller: { '@type': 'Organization', name: 'Saturno Embalagens', '@id': SITE_URL + '/#store' },
+    },
+  };
+}
+
+export const storeSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'Store',
+  '@id': SITE_URL + '/#store',
+  name: 'Saturno Embalagens',
+  url: SITE_URL + '/',
+  logo: SITE_URL + '/favicon.png',
+  telephone: '+55 31 99483-8720',
+  address: {
+    '@type': 'PostalAddress',
+    streetAddress: 'Rua Urupema, 150',
+    addressLocality: 'Santa Luzia',
+    addressRegion: 'MG',
+    addressCountry: 'BR',
+  },
+};

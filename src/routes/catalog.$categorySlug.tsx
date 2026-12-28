@@ -18,17 +18,39 @@ interface CategoryProduct {
 }
 
 export const Route = createFileRoute('/catalog/$categorySlug')({
-  head: ({ params }) => catalogHead(params.categorySlug, 'catalog'),
+  head: ({ params, loaderData }) => catalogHead(params.categorySlug, 'catalog', loaderData ? { name: loaderData.name } : undefined),
+  loader: async ({ params }) => {
+    if (!import.meta.env.SSR) return null;
+    try {
+      const signal = AbortSignal.timeout(2500);
+      const { data: category, error } = await supabase.from('categories').select('id, name, slug')
+        .eq('slug', params.categorySlug).eq('is_active', true).abortSignal(signal).maybeSingle();
+      if (error || !category) return null;
+      const { data: products, error: productsError } = await supabase.from('products')
+        .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity, price), category:categories(name, slug)')
+        .neq('slug', 'teste').eq('is_active', true).eq('category_id', category.id)
+        .eq('product_variants.is_active', true).order('name', { ascending: true }).abortSignal(signal);
+      if (productsError || !products) return null;
+      return { name: category.name, slug: category.slug, products: products as unknown as CategoryProduct[] };
+    } catch { return null; }
+  },
   component: CategoryPage,
 });
 
 function CategoryPage() {
+  const { categorySlug } = Route.useParams();
+  const initial = Route.useLoaderData();
+  return <CategoryContent key={categorySlug} initial={initial?.slug === categorySlug ? initial : null} />;
+}
+
+function CategoryContent({ initial }: { initial: { name: string; products: CategoryProduct[] } | null }) {
+  const [seed] = useState(initial);
   const params = Route.useParams();
   const categorySlug = params.categorySlug;
 
-  const [products, setProducts] = useState<CategoryProduct[]>([]);
-  const [categoryName, setCategoryName] = useState<string>('');
-  const [loading, setLoading] = useState(true);
+  const [products, setProducts] = useState<CategoryProduct[]>(seed?.products ?? []);
+  const [categoryName, setCategoryName] = useState<string>(seed?.name ?? '');
+  const [loading, setLoading] = useState(!seed);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
@@ -77,8 +99,8 @@ function CategoryPage() {
 
   useEffect(() => {
     setSearch('');
-    fetchCategoryAndProducts();
-  }, [fetchCategoryAndProducts]);
+    if (!seed) fetchCategoryAndProducts();
+  }, [seed, fetchCategoryAndProducts]);
 
   const filteredProducts = useMemo(() => {
     if (!search.trim()) return products;

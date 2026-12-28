@@ -1,5 +1,5 @@
 import { normalizeSearch, type Offer } from '@/lib/storefront';
-import { createFileRoute, Link } from '@tanstack/react-router';
+import { createFileRoute, Link, Outlet, useRouterState } from '@tanstack/react-router';
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { ProductCard } from '@/components/customer/ProductCard';
@@ -24,11 +24,11 @@ interface CatalogCategory {
 }
 
 export const Route = createFileRoute('/catalog')({
-  head: () => ({
+  head: ({ matches }) => matches.some(match => match.routeId === '/catalog/$categorySlug') ? {} : ({
     links: [{ rel: 'canonical', href: 'https://www.saturnoembalagens.com.br/catalog' }],
     meta: [
       { title: 'Catálogo de embalagens | Saturno Embalagens' },
-      { name: 'description', content: 'Confira caixas e embalagens, escolha a medida e consulte o frete pelo CEP e número antes de comprar.' },
+      { name: 'description', content: 'Confira caixas e embalagens para alimentos e confeitaria. Escolha a medida, calcule a entrega ou retire em Santa Luzia, MG.' },
     ],
   }),
   loader: async () => {
@@ -53,6 +53,11 @@ export const Route = createFileRoute('/catalog')({
 });
 
 function CatalogPage() {
+  const isCategory = useRouterState({ select: state => state.matches.some(match => match.routeId === '/catalog/$categorySlug') });
+  return isCategory ? <Outlet /> : <CatalogContent />;
+}
+
+function CatalogContent() {
   const [initial] = useState(Route.useLoaderData());
   const [products, setProducts] = useState<CatalogProduct[]>(initial?.products ?? []);
   const [categories, setCategories] = useState<CatalogCategory[]>(initial?.categories ?? []);
