@@ -2492,6 +2492,18 @@ export function CheckoutPage() {
             createOrderResponse
           );
 
+          if (parsedErr.code === 'OUTSIDE_DELIVERY_AREA') {
+            const message = parsedErr.message || 'Endereço fora da área de entrega de 80 km. Escolha a retirada na loja ou outro endereço.';
+            setCalculatedShipping({
+              ...INITIAL_CALCULATED_SHIPPING,
+              available: false,
+              error: message,
+              error_code: 'OUTSIDE_DELIVERY_AREA',
+            });
+            toast.error(message);
+            return;
+          }
+
           // Handle HTTP 409 SHIPPING_CHANGED cleanly
           if (parsedErr.status === 409 && parsedErr.code === 'SHIPPING_CHANGED') {
             if (parsedErr.quote) {
@@ -4060,7 +4072,18 @@ export function CheckoutPage() {
                               </div>
                             </div>
                           ) : calculatedShipping.error ? (
-                            calculatedShipping.error_code === 'ADDRESS_NOT_FOUND' ? (
+                            calculatedShipping.error_code === 'OUTSIDE_DELIVERY_AREA' ? (
+                              <div className="p-4 rounded-xl border border-amber-500/35 bg-amber-500/10">
+                                <p className="font-bold text-sm">Endereço fora da área de entrega</p>
+                                <p className="text-xs text-muted-foreground mt-1">{calculatedShipping.error}</p>
+                                {deliveryConfig.pickup_enabled && (
+                                  <button type="button" onClick={() => setDeliveryType('pickup')}
+                                    className="mt-3 text-sm font-semibold text-primary hover:underline">
+                                    Escolher retirada na loja
+                                  </button>
+                                )}
+                              </div>
+                            ) : calculatedShipping.error_code === 'ADDRESS_NOT_FOUND' ? (
                               <div className="p-4 rounded-xl border border-amber-500/35 bg-amber-500/10 space-y-2.5">
                                 <div className="flex items-start gap-2.5">
                                   <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
@@ -4156,7 +4179,7 @@ export function CheckoutPage() {
                                     className="font-bold text-xs sm:text-sm"
                                     style={{ color: 'var(--foreground)' }}
                                   >
-                                    Entrega por km rodado
+                                    Entrega por km rodado · até 80 km
                                   </span>
                                   {(() => {
                                     const distLabel = formatDistanceKmBRL(
@@ -4534,7 +4557,7 @@ export function CheckoutPage() {
                     <span className="text-xs text-destructive font-semibold">
                       {calculatedShipping.error_code === 'ADDRESS_NOT_FOUND'
                         ? 'Confirme o endereço'
-                        : 'Erro ao calcular'}
+                        : calculatedShipping.error_code === 'OUTSIDE_DELIVERY_AREA' ? 'Fora da área de entrega' : 'Erro ao calcular'}
                     </span>
                   ) : isQuoteExpired ? (
                     <span className="text-xs text-amber-600 dark:text-amber-400 font-semibold">
@@ -4651,7 +4674,7 @@ export function CheckoutPage() {
                 <p className="text-xs text-destructive text-center font-medium">
                   {calculatedShipping.error_code === 'ADDRESS_NOT_FOUND'
                     ? 'Confirme a rua, número, bairro e CEP do endereço para calcular o frete.'
-                    : 'Não foi possível calcular o frete. Tente novamente para continuar.'}
+                    : calculatedShipping.error_code === 'OUTSIDE_DELIVERY_AREA' ? 'Escolha outro endereço ou retirada na loja.' : 'Não foi possível calcular o frete. Tente novamente para continuar.'}
                 </p>
               )}
 

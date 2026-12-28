@@ -1,4 +1,5 @@
 export const DEFAULT_PRICE_PER_KM = 1.70;
+export const MAX_DELIVERY_DISTANCE_METERS = 80_000;
 export const QUOTE_TTL_MINUTES = 15;
 export const DEFAULT_TIMEOUT_MS = 8000;
 
@@ -96,6 +97,20 @@ export class ShippingError extends Error {
     this.code = code;
     this.status = status;
     Object.setPrototypeOf(this, ShippingError.prototype);
+  }
+}
+
+/** Route distance (one way), not straight-line radius. Pickup is exempt. */
+export function assertWithinDeliveryArea(distanceMeters: number): void {
+  if (!Number.isFinite(distanceMeters) || distanceMeters < 0) {
+    throw new ShippingError('SHIPPING_UNAVAILABLE', 503, 'Distância da rota inválida.');
+  }
+  if (distanceMeters > MAX_DELIVERY_DISTANCE_METERS) {
+    throw new ShippingError(
+      'OUTSIDE_DELIVERY_AREA',
+      422,
+      'Entregamos em até 80 km de rota a partir da loja. Para este endereço, escolha a retirada na loja ou outro endereço.',
+    );
   }
 }
 
@@ -1317,6 +1332,7 @@ export async function calculateShippingQuote(
     );
 
     if (tomtomOutcome.status === 'matched') {
+      assertWithinDeliveryArea(tomtomOutcome.distanceMeters);
       const breakdown = calculateShippingBreakdown(tomtomOutcome.distanceMeters, pricePerKm);
       return {
         provider: 'tomtom',
@@ -1341,6 +1357,7 @@ export async function calculateShippingQuote(
     );
 
     if (geoapifyOutcome.status === 'matched') {
+      assertWithinDeliveryArea(geoapifyOutcome.distanceMeters);
       const breakdown = calculateShippingBreakdown(geoapifyOutcome.distanceMeters, pricePerKm);
       return {
         provider: 'geoapify',

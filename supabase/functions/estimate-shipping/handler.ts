@@ -70,7 +70,7 @@ export function buildEstimator(deps: Dependencies) {
         distance_meters: quote.distanceMeters, shipping_cost: quote.shippingCost,
       });
     } catch (error) {
-      if (error instanceof ShippingError && error.code === 'ADDRESS_NOT_FOUND') {
+      if (error instanceof ShippingError && (error.code === 'ADDRESS_NOT_FOUND' || error.code === 'OUTSIDE_DELIVERY_AREA')) {
         return reply({ code: error.code }, 422);
       }
       return reply({ code: 'UNAVAILABLE' }, 503);

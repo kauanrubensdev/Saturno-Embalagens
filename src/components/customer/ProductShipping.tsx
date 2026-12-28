@@ -9,6 +9,7 @@ const messages: Record<string, string> = {
   CEP_UNKNOWN: 'CEP não encontrado. Confira os oito dígitos.',
   CEP_GENERIC: 'Esse CEP não identifica a rua. Informe o endereço completo no checkout.',
   ADDRESS_NOT_FOUND: 'Não localizamos esse imóvel. Confira o número e o CEP ou use o endereço completo no checkout.',
+  OUTSIDE_DELIVERY_AREA: 'Entregamos em até 80 km de rota. Você ainda pode retirar seu pedido na loja.',
   DELIVERY_DISABLED: 'A entrega está indisponível no momento.',
   RATE_LIMIT: 'Muitas consultas. Aguarde um minuto e tente novamente.',
 };
@@ -100,7 +101,7 @@ export function ProductShipping() {
           )}
         </div>
         <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
-          <MapPin aria-hidden className="size-4 shrink-0 text-primary" /> Retirada na loja em Santa Luzia/MG
+          <MapPin aria-hidden className="size-4 shrink-0 text-primary" /> Entrega até 80 km de rota ou retirada na loja em Santa Luzia/MG
         </p>
       </div>
     </details>

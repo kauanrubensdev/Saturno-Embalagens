@@ -65,3 +65,23 @@ test('worker throttles repeated calls', async () => {
   for (let i = 0; i < 10; i++) await send();
   assert.equal((await send()).status, 429);
 });
+
+test('80 km inclusive, 80.001 m rejected by estimator before returning a price', async () => {
+  for (const meters of [79999, 80000, 80001]) {
+    const { send } = setup([place, { results: [{
+      type: 'Point Address', position: { lat: -19.780, lon: -43.936 },
+      address: { streetName: 'Rua Urupema', streetNumber: '130', municipality: 'Santa Luzia', countrySubdivisionCode: 'MG' },
+    }] }, { routes: [{ summary: { lengthInMeters: meters } }] }]);
+    const res = await send();
+    const body = await res.json();
+    if (meters > 80000) {
+      assert.equal(res.status, 422);
+      assert.equal(body.code, 'OUTSIDE_DELIVERY_AREA');
+      assert.equal(body.shipping_cost, undefined);
+    } else {
+      assert.equal(res.status, 200);
+      assert.equal(body.shipping_cost, 136);
+      assert.equal(body.distance_meters, meters);
+    }
+  }
+});
