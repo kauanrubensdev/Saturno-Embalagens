@@ -1,4 +1,5 @@
 import { catalogHead } from '@/lib/storefront';
+import { productSchema, safeJsonLd } from '@/lib/seo';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -55,7 +56,7 @@ export interface ProductSizeVariant {
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const Route = createFileRoute('/product/$productSlug')({
-  head: ({ params }) => catalogHead(params.productSlug, 'product'),
+  head: ({ params, loaderData }) => catalogHead(params.productSlug, 'product', loaderData ?? undefined),
   loader: async ({ params }) => {
     if (!import.meta.env.SSR) return null;
     try {
@@ -527,8 +528,15 @@ function ProductDetailPage({ initial }: { initial: ProductDetail | null }) {
   }
 
   // 4. Product Loaded Success
+  // Describe the option actually displayed, including the default selection on SSR.
+  const structuredProduct = productSchema(product, {
+    price: unitPrice,
+    stock: currentStock,
+    sku: activeSelectedVariant ? activeSelectedVariant.sku : product.sku,
+  }, galleryImages);
   return (
     <div className="min-h-screen flex flex-col" style={{ backgroundColor: 'var(--background)' }}>
+      {structuredProduct && <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(structuredProduct) }} />}
       <Header showNav />
 
       <main className="flex-1">

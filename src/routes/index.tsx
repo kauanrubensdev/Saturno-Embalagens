@@ -1,4 +1,5 @@
 import { type Offer } from '@/lib/storefront';
+import { safeJsonLd, storeSchema } from '@/lib/seo';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -21,7 +22,10 @@ export const Route = createFileRoute('/')({
       { rel: 'preload', href: '/fonts/PowerGrotesk-Regular.ttf', as: 'font', type: 'font/ttf', crossOrigin: 'anonymous' },
       { rel: 'canonical', href: 'https://www.saturnoembalagens.com.br/' }],
     meta: [
-      { title: 'Saturno Embalagens | Santa Luzia, MG' },
+      { title: 'Embalagens para alimentos e confeitaria | Saturno Embalagens' },
+      { property: 'og:title', content: 'Embalagens para alimentos e confeitaria | Saturno Embalagens' },
+      { property: 'og:url', content: 'https://www.saturnoembalagens.com.br/' },
+      { property: 'og:description', content: 'Embalagens para confeitaria e alimentos, com entrega ou retirada em Santa Luzia, MG.' },
       { name: 'description', content: 'Encontre embalagens para confeitaria e alimentos. Calcule o frete no produto ou escolha a retirada em Santa Luzia, MG.' },
     ],
   }),
@@ -130,6 +134,7 @@ function Index() {
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: 'var(--background)', color: 'var(--foreground)' }}>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(storeSchema) }} />
       <Header showNav />
 
       <main>
