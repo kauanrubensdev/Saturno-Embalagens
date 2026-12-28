@@ -4,6 +4,7 @@ import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { isPrivatePath } from "./lib/seo";
 import { sitemapResponse } from "./lib/sitemap.server";
+import { merchantFeedResponse } from "./lib/merchant-feed.server";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -51,6 +52,7 @@ export default {
     try {
       const pathname = new URL(request.url).pathname;
       if (pathname === "/sitemap.xml") return await sitemapResponse(request);
+      if (pathname === "/merchant-feed.xml") return await merchantFeedResponse(request);
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       const normalized = await normalizeCatastrophicSsrResponse(response);
