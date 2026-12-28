@@ -22,6 +22,7 @@ export const Route = createFileRoute('/')({
       { rel: 'preload', href: '/fonts/PowerGrotesk-Regular.ttf', as: 'font', type: 'font/ttf', crossOrigin: 'anonymous' },
       { rel: 'canonical', href: 'https://www.saturnoembalagens.com.br/' }],
     meta: [
+      { name: 'google-site-verification', content: 'EvfwsvEMVcWtTc-KoOfM4dUFjSK7O9OO4qX1AqlZy9M' },
       { title: 'Embalagens para alimentos e confeitaria | Saturno Embalagens' },
       { property: 'og:title', content: 'Embalagens para alimentos e confeitaria | Saturno Embalagens' },
       { property: 'og:url', content: 'https://www.saturnoembalagens.com.br/' },
