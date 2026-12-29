@@ -1,4 +1,5 @@
-import { catalogHead, normalizeSearch, type Offer } from '@/lib/storefront';
+import { catalogHead, categoryCopy, normalizeSearch, type Offer } from '@/lib/storefront';
+import { breadcrumbSchema, pageUrl, safeJsonLd, SITE_URL } from '@/lib/seo';
 import { createFileRoute, isNotFound, notFound, Link } from '@tanstack/react-router';
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -18,7 +19,7 @@ interface CategoryProduct {
 }
 
 export const Route = createFileRoute('/catalog/$categorySlug')({
-  head: ({ params, loaderData }) => catalogHead(params.categorySlug, 'catalog', loaderData ? { name: loaderData.name } : undefined),
+  head: ({ params, loaderData }) => catalogHead(params.categorySlug, 'catalog', loaderData ? { name: loaderData.name, empty: loaderData.products.length === 0 } : undefined),
   loader: async ({ params }) => {
     if (!import.meta.env.SSR) return null;
     try {
@@ -124,12 +125,13 @@ function CategoryContent({ initial }: { initial: { name: string; products: Categ
 
   return (
     <div className="min-h-screen flex flex-col" style={{ backgroundColor: 'var(--background)' }}>
+      {!loading && !error && categoryName && products.length > 0 && <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(breadcrumbSchema([{ name: 'Catálogo', url: SITE_URL + '/catalog' }, { name: categoryName, url: pageUrl('catalog', categorySlug) }])) }} />}
       <Header showNav />
 
       {/* Page Container */}
       <main className="flex-1 max-w-7xl mx-auto px-4 py-8 md:py-12 w-full">
         {/* Breadcrumb */}
-        <nav className="flex items-center gap-2 text-sm mb-6" style={{ color: 'var(--muted-foreground)' }}>
+        <nav aria-label="Você está em" className="flex items-center gap-2 text-sm mb-6" style={{ color: 'var(--muted-foreground)' }}>
           <Link 
             to="/catalog" 
             className="no-underline transition-colors inline-flex items-center gap-1.5 hover:opacity-80"
@@ -164,7 +166,7 @@ function CategoryContent({ initial }: { initial: { name: string; products: Categ
             className="text-sm sm:text-base md:text-lg max-w-2xl"
             style={{ color: 'var(--muted-foreground)' }}
           >
-            Encontre as opções ideais de embalagens para o seu negócio nesta categoria.
+            {!loading && !error && products.length > 0 ? categoryCopy(categorySlug)?.description ?? 'Encontre as opções de embalagens para o seu negócio nesta categoria.' : 'Confira as opções do catálogo.'}
           </p>
         </div>
 

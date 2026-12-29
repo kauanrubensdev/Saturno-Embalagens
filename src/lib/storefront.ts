@@ -20,10 +20,30 @@ export function normalizeSearch(text: string) {
   return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/\s+/g, ' ');
 }
 
-export function catalogHead(slug: string, kind: 'product' | 'catalog', details?: { name: string; description?: string | null; image_url?: string | null }) {
+const CATEGORY_COPY: Readonly<Record<string, { title: string; description: string }>> = {
+  'caixas-de-pizza': {
+    title: 'Caixas para pizza em Santa Luzia, MG',
+    description: 'Encontre caixas laminadas e de papelão para pizza. Compare os modelos e tamanhos, calcule a entrega ou retire na loja em Santa Luzia, MG.',
+  },
+  'caixas-de-doce-e-confeitaria': {
+    title: 'Caixas para bolos, doces e confeitaria em Santa Luzia',
+    description: 'Escolha caixas para bolos e doces de acordo com as medidas e quantidades do seu pedido. Compre online ou retire em Santa Luzia, MG.',
+  },
+  'caixas-de-salgado': {
+    title: 'Caixas para salgados em Santa Luzia, MG',
+    description: 'Compare as opções de caixas para salgados de festas e delivery. Confira as medidas e quantidades, com entrega ou retirada em Santa Luzia, MG.',
+  },
+};
+
+export function categoryCopy(slug: string) {
+  return Object.hasOwn(CATEGORY_COPY, slug) ? CATEGORY_COPY[slug] : undefined;
+}
+
+export function catalogHead(slug: string, kind: 'product' | 'catalog', details?: { name: string; description?: string | null; image_url?: string | null; empty?: boolean }) {
   const label = slug.replace(/-/g, ' ').trim();
-  const title = details?.name || label.charAt(0).toUpperCase() + label.slice(1);
-  const description = details?.description?.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) || title + '. Confira as opções e calcule o frete ou retire em Santa Luzia, MG.';
+  const copy = kind === 'catalog' && details?.empty !== true ? categoryCopy(slug) : undefined;
+  const title = copy?.title || details?.name || label.charAt(0).toUpperCase() + label.slice(1);
+  const description = copy?.description || details?.description?.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) || title + '. Confira as opções e calcule o frete ou retire em Santa Luzia, MG.';
   const url = 'https://www.saturnoembalagens.com.br/' + kind + '/' + encodeURIComponent(slug);
   if (kind === 'product' && slug === 'teste') {
     return { meta: [{ title: 'Teste | Saturno Embalagens' }, { name: 'robots', content: 'noindex, nofollow' }] };
@@ -35,6 +55,7 @@ export function catalogHead(slug: string, kind: 'product' | 'catalog', details?:
       { property: 'og:title', content: title + ' | Saturno Embalagens' },
       { property: 'og:description', content: description },
       { property: 'og:url', content: url },
+      ...(kind === 'catalog' && details?.empty === true ? [{ name: 'robots', content: 'noindex, follow' }] : []),
       ...(details?.image_url ? [{ property: 'og:image', content: details.image_url }] : []),
     ],
     links: [{ rel: 'canonical', href: url }],
