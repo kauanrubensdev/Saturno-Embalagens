@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sitemapXml, safeJsonLd, productSchema, isPrivatePath, storeSchema, populatedCategories, breadcrumbSchema } from '../src/lib/seo.ts';
+import { sitemapXml, safeJsonLd, productSchema, isPrivatePath, storeSchema, websiteSchema, CONTACT_URL, INSTAGRAM_URL, populatedCategories, breadcrumbSchema } from '../src/lib/seo.ts';
 
 import { catalogHead, categoryCopy } from '../src/lib/storefront.ts';
 
@@ -71,4 +71,16 @@ test('breadcrumb positions and URLs are explicit', () => {
   assert.equal(schema['@type'], 'BreadcrumbList');
   assert.deepEqual(schema.itemListElement.map(x => x.position), [1, 2]);
   assert.equal(schema.itemListElement[1].item, 'https://www.saturnoembalagens.com.br/catalog/pizza');
+});
+
+test('brand and website resolve to a single canonical business identity', () => {
+  assert.equal(websiteSchema['@type'], 'WebSite');
+  assert.equal(websiteSchema.name, storeSchema.name);
+  assert.equal(websiteSchema.url, storeSchema.url);
+  assert.equal(websiteSchema.publisher['@id'], storeSchema['@id']);
+  assert.deepEqual(storeSchema.sameAs, [INSTAGRAM_URL]);
+  assert.equal(storeSchema.email, 'saturnoembalagens@yahoo.com.br');
+  assert.match(sitemapXml([], []), new RegExp(CONTACT_URL + '</loc>'));
+  assert.ok(!('openingHours' in storeSchema));
+  assert.ok(!('aggregateRating' in storeSchema));
 });
