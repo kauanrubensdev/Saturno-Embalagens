@@ -1,4 +1,18 @@
 export const SITE_URL = 'https://www.saturnoembalagens.com.br';
+export const BRAND_NAME = 'Saturno Embalagens';
+export const INSTAGRAM_URL = 'https://www.instagram.com/saturnoembalagens/';
+export const CONTACT_URL = SITE_URL + '/contato';
+export const STORE_MAP_URL = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent('Saturno Embalagens, Rua Urupema, 150, Santa Luzia, MG, 33130-140');
+
+export const websiteSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'WebSite',
+  '@id': SITE_URL + '/#website',
+  name: BRAND_NAME,
+  url: SITE_URL + '/',
+  inLanguage: 'pt-BR',
+  publisher: { '@id': SITE_URL + '/#store' },
+};
 
 export function pageUrl(kind: 'product' | 'catalog', slug: string) {
   return SITE_URL + '/' + kind + '/' + encodeURIComponent(slug);
@@ -9,7 +23,7 @@ export function isPrivatePath(pathname: string) {
 }
 
 export function sitemapXml(categories: { slug: string }[], products: { slug: string }[]) {
-  const urls = new Set([SITE_URL + '/', SITE_URL + '/catalog', SITE_URL + '/politicas']);
+  const urls = new Set([SITE_URL + '/', SITE_URL + '/catalog', SITE_URL + '/politicas', CONTACT_URL]);
   for (const c of categories) if (c.slug) urls.add(pageUrl('catalog', c.slug));
   for (const p of products) if (p.slug && p.slug !== 'teste') urls.add(pageUrl('product', p.slug));
   const escapeXml = (value: string) => value.replace(/[&<>"']/g, char => ({
@@ -68,8 +82,12 @@ export const storeSchema = {
   '@context': 'https://schema.org',
   '@type': 'Store',
   '@id': SITE_URL + '/#store',
-  name: 'Saturno Embalagens',
+  name: BRAND_NAME,
   url: SITE_URL + '/',
+  description: 'Loja de caixas e embalagens para pizza, bolos, doces e salgados em Santa Luzia, MG, com compra online, entrega local e retirada.',
+  email: 'saturnoembalagens@yahoo.com.br',
+  sameAs: [INSTAGRAM_URL],
+  hasMap: STORE_MAP_URL,
   logo: SITE_URL + '/favicon.png',
   telephone: '+55 31 99483-8720',
   address: {

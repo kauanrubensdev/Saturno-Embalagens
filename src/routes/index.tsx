@@ -1,5 +1,5 @@
 import { type Offer } from '@/lib/storefront';
-import { safeJsonLd, storeSchema } from '@/lib/seo';
+import { safeJsonLd, storeSchema, websiteSchema, BRAND_NAME } from '@/lib/seo';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -23,8 +23,11 @@ export const Route = createFileRoute('/')({
       { rel: 'canonical', href: 'https://www.saturnoembalagens.com.br/' }],
     meta: [
       { name: 'google-site-verification', content: 'EvfwsvEMVcWtTc-KoOfM4dUFjSK7O9OO4qX1AqlZy9M' },
-      { title: 'Embalagens em Santa Luzia, MG | Saturno Embalagens' },
-      { property: 'og:title', content: 'Embalagens em Santa Luzia, MG | Saturno Embalagens' },
+      { title: 'Saturno Embalagens | Caixas para delivery em Santa Luzia' },
+      { property: 'og:title', content: 'Saturno Embalagens | Caixas para delivery em Santa Luzia' },
+      { property: 'og:site_name', content: BRAND_NAME },
+      { property: 'og:locale', content: 'pt_BR' },
+      { property: 'og:type', content: 'website' },
       { property: 'og:url', content: 'https://www.saturnoembalagens.com.br/' },
       { property: 'og:description', content: 'Caixas para pizza, bolos, doces e salgados em Santa Luzia, MG. Entrega até 80 km de rota ou retirada na loja.' },
       { name: 'description', content: 'Caixas para pizza, bolos, doces e salgados em Santa Luzia, MG. Compre online, calcule a entrega até 80 km de rota ou retire na loja.' },
@@ -136,6 +139,7 @@ function Index() {
   return (
     <div className="min-h-screen" style={{ backgroundColor: 'var(--background)', color: 'var(--foreground)' }}>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(storeSchema) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(websiteSchema) }} />
       <Header showNav />
 
       <main>
@@ -172,7 +176,7 @@ function Index() {
                   opacity: 0.85,
                 }}
               >
-                Caixas para pizza, bolos, doces e salgados. Compre online, retire na nossa loja em Santa Luzia, MG, ou calcule a entrega até 80 km de rota.
+                Na Saturno Embalagens, encontre caixas para pizza, bolos, doces e salgados. Compre online, <Link to="/contato" className="underline underline-offset-4">retire na nossa loja em Santa Luzia, MG</Link>, ou calcule a entrega até 80 km de rota.
               </p>
               <div className="flex flex-col sm:flex-row gap-3 sm:gap-4">
                 <Link

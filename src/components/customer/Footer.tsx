@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router';
+import { INSTAGRAM_URL, STORE_MAP_URL } from '@/lib/seo';
 
 export function Footer() {
   const whatsappUrl =
@@ -18,7 +19,7 @@ export function Footer() {
                 className="w-10 h-10 object-contain transition-transform group-hover:scale-105"
               />
               <span className="font-bold text-lg" style={{ color: 'var(--foreground)' }}>
-                SaturnoEmbalagens
+                Saturno Embalagens
               </span>
             </Link>
             <p className="text-sm leading-relaxed mb-6" style={{ color: 'var(--muted-foreground)' }}>
@@ -89,6 +90,9 @@ export function Footer() {
                   />
                   <span className="group-hover:opacity-80">Minha conta</span>
                 </Link>
+              </li>
+              <li>
+                <Link to="/contato" className="text-sm hover:underline">Atendimento e retirada</Link>
               </li>
               <li>
                 <Link to="/politicas" className="text-sm hover:underline">Termos, trocas e privacidade</Link>
@@ -178,6 +182,9 @@ export function Footer() {
                   </div>
                 </a>
               </li>
+              <li>
+                <a href={INSTAGRAM_URL} className="text-sm hover:underline" target="_blank" rel="noopener noreferrer">Instagram @saturnoembalagens</a>
+              </li>
             </ul>
           </div>
 
@@ -225,6 +232,7 @@ export function Footer() {
                 <p className="text-sm" style={{ color: 'var(--muted-foreground)' }}>
                   Santa Luzia - MG, 33130-140
                 </p>
+                <a href={STORE_MAP_URL} className="mt-2 inline-block text-sm font-medium underline underline-offset-4" target="_blank" rel="noopener noreferrer">Como chegar</a>
               </div>
             </div>
           </div>
@@ -237,7 +245,7 @@ export function Footer() {
         >
           <div className="space-y-1">
             <p className="text-xs" style={{ color: 'var(--muted-foreground)' }}>
-              © 2026 SaturnoEmbalagens. Todos os direitos reservados.
+              © 2026 Saturno Embalagens. Todos os direitos reservados.
             </p>
             <p className="text-xs" style={{ color: 'var(--muted-foreground)' }}>
               <span className="font-medium" style={{ color: 'var(--foreground)' }}>
