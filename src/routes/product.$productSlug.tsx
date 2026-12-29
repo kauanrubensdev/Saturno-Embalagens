@@ -1,6 +1,6 @@
 import { catalogHead } from '@/lib/storefront';
 import { productSchema, safeJsonLd } from '@/lib/seo';
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import { createFileRoute, isNotFound, notFound, Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useCart } from '@/hooks/useCart';
@@ -65,12 +65,26 @@ export const Route = createFileRoute('/product/$productSlug')({
         .eq('slug', params.productSlug).eq('is_active', true)
         .eq('product_variants.is_active', true)
         .abortSignal(AbortSignal.timeout(2500)).maybeSingle();
-      if (error || !data || !Array.isArray(data.product_variants)) return null;
+      if (error) return null;
+      if (!data) throw notFound();
+      if (!Array.isArray(data.product_variants)) return null;
       return data as unknown as ProductDetail;
-    } catch {
+    } catch (error) {
+      if (isNotFound(error)) throw error;
       return null;
     }
   },
+  notFoundComponent: () => (
+    <>
+      <Header />
+      <main className="mx-auto max-w-3xl px-4 py-16 text-center">
+        <h1 className="text-2xl font-bold mb-4">Produto não encontrado</h1>
+        <p className="mb-6">Confira as embalagens disponíveis no catálogo.</p>
+        <Link to="/catalog" className="font-semibold text-primary underline">Ver catálogo</Link>
+      </main>
+      <Footer />
+    </>
+  ),
   component: ProductPage,
 });
 

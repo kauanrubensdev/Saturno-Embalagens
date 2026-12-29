@@ -77,6 +77,7 @@ export const storeSchema = {
     streetAddress: 'Rua Urupema, 150',
     addressLocality: 'Santa Luzia',
     addressRegion: 'MG',
+    postalCode: '33130-140',
     addressCountry: 'BR',
   },
 };
