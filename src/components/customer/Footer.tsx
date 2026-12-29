@@ -183,7 +183,43 @@ export function Footer() {
                 </a>
               </li>
               <li>
-                <a href={INSTAGRAM_URL} className="text-sm hover:underline" target="_blank" rel="noopener noreferrer">Instagram @saturnoembalagens</a>
+                <a
+                  href={INSTAGRAM_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-sm no-underline transition-colors inline-flex items-center gap-2 group"
+                  style={{ color: 'var(--muted-foreground)' }}
+                  aria-label="Instagram da Saturno Embalagens: @saturnoembalagens"
+                >
+                  <div
+                    className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 transition-transform group-hover:scale-110"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  >
+                    <svg
+                      className="w-4 h-4 flex-shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      style={{ color: '#E1306C' }}
+                    >
+                      <rect x="2" y="2" width="20" height="20" rx="5" />
+                      <circle cx="12" cy="12" r="4" />
+                      <circle cx="17.5" cy="6.5" r="0.5" fill="currentColor" />
+                    </svg>
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-xs uppercase font-medium" style={{ color: 'var(--muted-foreground)' }}>
+                      Instagram
+                    </span>
+                    <span className="font-medium break-all group-hover:underline" style={{ color: 'var(--foreground)' }}>
+                      @saturnoembalagens
+                    </span>
+                  </div>
+                </a>
               </li>
             </ul>
           </div>
