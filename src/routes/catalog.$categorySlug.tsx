@@ -1,5 +1,5 @@
 import { catalogHead, normalizeSearch, type Offer } from '@/lib/storefront';
-import { createFileRoute, Link } from '@tanstack/react-router';
+import { createFileRoute, isNotFound, notFound, Link } from '@tanstack/react-router';
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { ProductCard } from '@/components/customer/ProductCard';
@@ -25,15 +25,30 @@ export const Route = createFileRoute('/catalog/$categorySlug')({
       const signal = AbortSignal.timeout(2500);
       const { data: category, error } = await supabase.from('categories').select('id, name, slug')
         .eq('slug', params.categorySlug).eq('is_active', true).abortSignal(signal).maybeSingle();
-      if (error || !category) return null;
+      if (error) return null;
+      if (!category) throw notFound();
       const { data: products, error: productsError } = await supabase.from('products')
         .select('id, name, slug, price, image_url, stock_quantity, product_variants(is_active, stock_quantity, price), category:categories(name, slug)')
         .neq('slug', 'teste').eq('is_active', true).eq('category_id', category.id)
         .eq('product_variants.is_active', true).order('name', { ascending: true }).abortSignal(signal);
       if (productsError || !products) return null;
       return { name: category.name, slug: category.slug, products: products as unknown as CategoryProduct[] };
-    } catch { return null; }
+    } catch (error) {
+      if (isNotFound(error)) throw error;
+      return null;
+    }
   },
+  notFoundComponent: () => (
+    <>
+      <Header />
+      <main className="mx-auto max-w-3xl px-4 py-16 text-center">
+        <h1 className="text-2xl font-bold mb-4">Categoria não encontrada</h1>
+        <p className="mb-6">Confira as embalagens disponíveis no catálogo.</p>
+        <Link to="/catalog" className="font-semibold text-primary underline">Ver catálogo</Link>
+      </main>
+      <Footer />
+    </>
+  ),
   component: CategoryPage,
 });
 

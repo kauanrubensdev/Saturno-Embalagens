@@ -23,11 +23,11 @@ export const Route = createFileRoute('/')({
       { rel: 'canonical', href: 'https://www.saturnoembalagens.com.br/' }],
     meta: [
       { name: 'google-site-verification', content: 'EvfwsvEMVcWtTc-KoOfM4dUFjSK7O9OO4qX1AqlZy9M' },
-      { title: 'Embalagens para alimentos e confeitaria | Saturno Embalagens' },
-      { property: 'og:title', content: 'Embalagens para alimentos e confeitaria | Saturno Embalagens' },
+      { title: 'Embalagens em Santa Luzia, MG | Saturno Embalagens' },
+      { property: 'og:title', content: 'Embalagens em Santa Luzia, MG | Saturno Embalagens' },
       { property: 'og:url', content: 'https://www.saturnoembalagens.com.br/' },
-      { property: 'og:description', content: 'Embalagens para confeitaria e alimentos, com entrega ou retirada em Santa Luzia, MG.' },
-      { name: 'description', content: 'Encontre embalagens para confeitaria e alimentos. Calcule o frete no produto ou escolha a retirada em Santa Luzia, MG.' },
+      { property: 'og:description', content: 'Caixas para pizza, bolos, doces e salgados em Santa Luzia, MG. Entrega até 80 km de rota ou retirada na loja.' },
+      { name: 'description', content: 'Caixas para pizza, bolos, doces e salgados em Santa Luzia, MG. Compre online, calcule a entrega até 80 km de rota ou retire na loja.' },
     ],
   }),
   loader: async () => {
@@ -172,7 +172,7 @@ function Index() {
                   opacity: 0.85,
                 }}
               >
-                Qualidade, resistência e apresentação para quem leva o delivery a sério.
+                Caixas para pizza, bolos, doces e salgados. Compre online, retire na nossa loja em Santa Luzia, MG, ou calcule a entrega até 80 km de rota.
               </p>
               <div className="flex flex-col sm:flex-row gap-3 sm:gap-4">
                 <Link

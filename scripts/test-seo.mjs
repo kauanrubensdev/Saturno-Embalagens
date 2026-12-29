@@ -39,6 +39,7 @@ test('private routes noindex without excluding public routes', () => {
 });
 test('store identity uses canonical address without invented ratings', () => {
   assert.equal(storeSchema.address.addressLocality, 'Santa Luzia');
+  assert.equal(storeSchema.address.postalCode, '33130-140');
   assert.equal(storeSchema.url, 'https://www.saturnoembalagens.com.br/');
   assert.ok(!('aggregateRating' in storeSchema));
 });
