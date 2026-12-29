@@ -27,8 +27,8 @@ export const Route = createFileRoute('/catalog')({
   head: ({ matches }) => matches.some(match => match.routeId === '/catalog/$categorySlug') ? {} : ({
     links: [{ rel: 'canonical', href: 'https://www.saturnoembalagens.com.br/catalog' }],
     meta: [
-      { title: 'Catálogo de embalagens | Saturno Embalagens' },
-      { name: 'description', content: 'Confira caixas e embalagens para alimentos e confeitaria. Escolha a medida, calcule a entrega ou retire em Santa Luzia, MG.' },
+      { title: 'Caixas e embalagens para delivery | Saturno Embalagens' },
+      { name: 'description', content: 'Caixas para pizza, bolos, doces e salgados em Santa Luzia, MG. Compare tamanhos e pacotes, calcule a entrega ou retire na loja.' },
     ],
   }),
   loader: async () => {
@@ -135,7 +135,7 @@ function CatalogContent() {
             className="text-sm sm:text-base md:text-lg max-w-2xl"
             style={{ color: 'var(--muted-foreground)' }}
           >
-            Encontre as embalagens ideais para o seu negócio com a melhor qualidade e preço.
+            Caixas para pizza, bolos, doces e salgados. Compare modelos, medidas e quantidades, com entrega ou retirada na loja em Santa Luzia, MG.
           </p>
         </div>
 

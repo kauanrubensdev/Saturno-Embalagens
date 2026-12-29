@@ -1,5 +1,5 @@
 import { catalogHead } from '@/lib/storefront';
-import { productSchema, safeJsonLd } from '@/lib/seo';
+import { breadcrumbSchema, pageUrl, productSchema, safeJsonLd, SITE_URL } from '@/lib/seo';
 import { createFileRoute, isNotFound, notFound, Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
@@ -551,12 +551,18 @@ function ProductDetailPage({ initial }: { initial: ProductDetail | null }) {
   return (
     <div className="min-h-screen flex flex-col" style={{ backgroundColor: 'var(--background)' }}>
       {structuredProduct && <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(structuredProduct) }} />}
+      {structuredProduct && <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(breadcrumbSchema([
+        { name: 'Início', url: SITE_URL + '/' },
+        { name: 'Catálogo', url: SITE_URL + '/catalog' },
+        ...(product.category ? [{ name: product.category.name, url: pageUrl('catalog', product.category.slug) }] : []),
+        { name: product.name, url: pageUrl('product', product.slug) },
+      ])) }} />}
       <Header showNav />
 
       <main className="flex-1">
         <div className="max-w-5xl mx-auto px-4 py-8">
           {/* Breadcrumb Navigation */}
-          <nav className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm mb-6 sm:mb-8 flex-wrap" style={{ color: 'var(--muted-foreground)' }}>
+          <nav aria-label="Você está em" className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm mb-6 sm:mb-8 flex-wrap" style={{ color: 'var(--muted-foreground)' }}>
             <Link to="/" className="no-underline transition-colors hover:opacity-80" style={{ color: 'var(--muted-foreground)' }}>Início</Link>
             <span>/</span>
             <Link to="/catalog" className="no-underline transition-colors hover:opacity-80" style={{ color: 'var(--muted-foreground)' }}>Catálogo</Link>

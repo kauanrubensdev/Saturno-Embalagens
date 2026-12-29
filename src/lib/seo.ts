@@ -81,3 +81,25 @@ export const storeSchema = {
     addressCountry: 'BR',
   },
 };
+
+/** Only categories with at least one active, public product belong in the sitemap. */
+export function populatedCategories<T extends { id: string }>(
+  categories: T[],
+  products: { category_id: string | null }[],
+) {
+  const ids = new Set(products.map(product => product.category_id).filter(Boolean));
+  return categories.filter(category => ids.has(category.id));
+}
+
+export function breadcrumbSchema(items: { name: string; url: string }[]) {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: items.map((item, index) => ({
+      '@type': 'ListItem',
+      position: index + 1,
+      name: item.name,
+      item: item.url,
+    })),
+  };
+}

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sitemapXml, safeJsonLd, productSchema, isPrivatePath, storeSchema } from '../src/lib/seo.ts';
+import { sitemapXml, safeJsonLd, productSchema, isPrivatePath, storeSchema, populatedCategories, breadcrumbSchema } from '../src/lib/seo.ts';
+
+import { catalogHead, categoryCopy } from '../src/lib/storefront.ts';
 
 const product = { name: 'Caixa de bolo', slug: 'caixa-de-bolo', description: '<p>Caixa para bolo</p>', sku: 'BASE', category: { name: 'Confeitaria' } };
 test('sitemap has canonical URLs, distinct entries and no test product', () => {
@@ -42,4 +44,31 @@ test('store identity uses canonical address without invented ratings', () => {
   assert.equal(storeSchema.address.postalCode, '33130-140');
   assert.equal(storeSchema.url, 'https://www.saturnoembalagens.com.br/');
   assert.ok(!('aggregateRating' in storeSchema));
+});
+
+test('only populated categories appear in sitemap, even for sold-out active products', () => {
+  const cats = [{ id: 'a', slug: 'pizza' }, { id: 'b', slug: 'hamburguer' }];
+  const active = [{ category_id: 'a', slug: 'pizza-1', stock: 0 }, { category_id: null, slug: 'other' }];
+  const xml = sitemapXml(populatedCategories(cats, active), active);
+  assert.match(xml, /\/catalog\/pizza/);
+  assert.doesNotMatch(xml, /\/catalog\/hamburguer/);
+  assert.match(xml, /\/product\/pizza-1/);
+  assert.deepEqual(populatedCategories(cats, []), []);
+});
+test('category copy is unique, and confirmed empty categories are noindex', () => {
+  const pizza = catalogHead('caixas-de-pizza', 'catalog', { name: 'Caixas de Pizza', empty: false });
+  const empty = catalogHead('caixas-de-pizza', 'catalog', { name: 'Caixas de Pizza', empty: true });
+  const unknown = catalogHead('caixas-de-pizza', 'catalog');
+  assert.ok(pizza.meta.some(m => m.title?.includes('Santa Luzia')));
+  assert.ok(pizza.meta.some(m => m.name === 'description' && m.content === categoryCopy('caixas-de-pizza').description));
+  assert.ok(empty.meta.some(m => m.name === 'robots' && m.content === 'noindex, follow'));
+  assert.ok(!unknown.meta.some(m => m.name === 'robots'));
+  assert.equal(unknown.links[0].href, 'https://www.saturnoembalagens.com.br/catalog/caixas-de-pizza');
+  assert.equal(categoryCopy('toString'), undefined);
+});
+test('breadcrumb positions and URLs are explicit', () => {
+  const schema = breadcrumbSchema([{ name: 'Catálogo', url: 'https://www.saturnoembalagens.com.br/catalog' }, { name: 'Pizza', url: 'https://www.saturnoembalagens.com.br/catalog/pizza' }]);
+  assert.equal(schema['@type'], 'BreadcrumbList');
+  assert.deepEqual(schema.itemListElement.map(x => x.position), [1, 2]);
+  assert.equal(schema.itemListElement[1].item, 'https://www.saturnoembalagens.com.br/catalog/pizza');
 });
